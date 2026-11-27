@@ -1,5 +1,7 @@
 package app.filesplus.extension.smb;
 
+import app.filesplus.extension.DiagLog;
+
 import com.hierynomus.mserref.NtStatus;
 import com.hierynomus.msdtyp.AccessMask;
 import com.hierynomus.msfscc.FileAttributes;
@@ -112,7 +114,7 @@ public final class SmbVfs {
             entries = listShares();
         } else {
             Target target = resolve(dir);
-            entries = callDisk(target.share, share -> {
+            entries = callDisk(target.share, true, share -> {
                 List<SmbEntry> out = new ArrayList<>();
                 for (FileIdBothDirectoryInformation info : share.list(SmbPath.toSmb(target.path))) {
                     String name = info.getFileName();
@@ -135,7 +137,7 @@ public final class SmbVfs {
         // A refused IPC$ or srvsvc call surfaces as ShareListException (see SmbSessionPool and SmbShareEnum);
         // a failed logon does not, so the user is not told to type a share name when the password is wrong.
         List<SmbShareEnum.ShareInfo> infos =
-                call(SmbSessionPool.IPC_SHARE, share -> SmbShareEnum.list((PipeShare) share, connection.host,
+                call(SmbSessionPool.IPC_SHARE, true, share -> SmbShareEnum.list((PipeShare) share, connection.host,
                         SmbSessionPool.tag(connection.id, SmbSessionPool.IPC_SHARE)));
         List<SmbEntry> out = new ArrayList<>();
         for (SmbShareEnum.ShareInfo info : infos) {
@@ -164,7 +166,7 @@ public final class SmbVfs {
         Target target = resolve(p);
         // A share itself is a folder; whether it exists shows when it is listed.
         if (target.path.isEmpty()) return new SmbEntry(connection.hasShare() ? "" : target.share, true, 0, 0);
-        return callDisk(target.share, share -> {
+        return callDisk(target.share, true, share -> {
             FileAllInformation info = share.getFileInformation(SmbPath.toSmb(target.path));
             return new SmbEntry(SmbPath.name(target.path), info.getStandardInformation().isDirectory(),
                     info.getStandardInformation().getEndOfFile(),
@@ -193,7 +195,11 @@ public final class SmbVfs {
                 return new ReadStream(connection.id, target.share, share, file, offset);
             } catch (RuntimeException e) {
                 SmbSessionPool.release(connection.id, target.share, share);
-                if (attempt == 0 && SmbErrors.isConnectionBroken(e)) {
+                if (SmbErrors.isHandleLost(e)) {
+                    DiagLog.i("smb", "Server closed a handle (" + SmbErrors.describe(e) + ") opening a file on "
+                            + SmbSessionPool.tag(connection.id, target.share) + " attempt " + (attempt + 1));
+                }
+                if (attempt == 0 && (SmbErrors.isConnectionBroken(e) || SmbErrors.isHandleLost(e))) {
                     // Only drop the session this call used; another thread may have reconnected already.
                     SmbSessionPool.invalidate(connection.id, target.share, share);
                     continue;
@@ -324,6 +330,14 @@ public final class SmbVfs {
 
     /** Runs one operation, retrying once on a new connection when the old session turned out to be dead. */
     private <T> T call(String shareName, Op<T> op) throws IOException {
+        return call(shareName, false, op);
+    }
+
+    /**
+     * readOnly operations also retry once, on a new connection, when the server closed the handle under them
+     * (STATUS_FILE_CLOSED and the like). Writes never retry on that: they may already have taken effect.
+     */
+    private <T> T call(String shareName, boolean readOnly, Op<T> op) throws IOException {
         for (int attempt = 0; ; attempt++) {
             SmbDiagnostics.Call timing = SmbDiagnostics.begin(attempt == 0 ? "VFS attempt" : "VFS retry");
             Throwable error = null;
@@ -338,7 +352,14 @@ public final class SmbVfs {
             } catch (IOException | RuntimeException | Error e) {
                 error = e;
                 // Acquisition failures still propagate directly, as do unexpected VM errors.
-                retry = share != null && attempt == 0 && !(e instanceof Error) && SmbErrors.isConnectionBroken(e);
+                boolean handleLost = readOnly && SmbErrors.isHandleLost(e);
+                retry = share != null && attempt == 0 && !(e instanceof Error)
+                        && (SmbErrors.isConnectionBroken(e) || handleLost);
+                if (handleLost) {
+                    DiagLog.i("smb", "Server closed a handle (" + SmbErrors.describe(e) + ") on "
+                            + SmbSessionPool.tag(connection.id, shareName) + " attempt " + (attempt + 1)
+                            + (retry ? ", retrying on a new connection" : ", giving up"));
+                }
                 if (!retry) throw e;
                 timing.phase("invalidate");
                 SmbSessionPool.invalidate(connection.id, shareName, share);
@@ -353,7 +374,11 @@ public final class SmbVfs {
     }
 
     private <T> T callDisk(String shareName, DiskOp<T> op) throws IOException {
-        return call(shareName, share -> {
+        return callDisk(shareName, false, op);
+    }
+
+    private <T> T callDisk(String shareName, boolean readOnly, DiskOp<T> op) throws IOException {
+        return call(shareName, readOnly, share -> {
             if (!(share instanceof DiskShare)) throw new IOException("'" + shareName + "' is not a disk share");
             return op.run((DiskShare) share);
         });
