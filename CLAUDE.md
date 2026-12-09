@@ -24,7 +24,9 @@ Talk to the user in Japanese.
 - `analysis/tools/` — jadx, apktool.jar.
 - Obfuscated names (e.g. `kwd`, `jpx`, `kxo`, `imh`) are valid **only for versionCode 2081362**. In patches, locate code with Morphe fingerprints (strings, resource IDs, unobfuscated classes), never by obfuscated names.
 
-## Current rule (2026-11-20, user instruction): implementation workers = **codex-bridge, lender `taiyo`, model `gpt-6.2-sol`** (since 2026-11-23; effort per task); reviews = Opus 5.5 subagent. (Replaces the 2026-11-19 "Claude models only" rule.)
+## Current rule (2026-11-20, user instruction): implementation workers = **codex-bridge, lender `mycodex`, model `gpt-6.2-sol`** (lender since 2026-12-10; effort per task); reviews = Opus 5.5 subagent. (Replaces the 2026-11-19 "Claude models only" rule.)
+- **2026-12-10 user: use lender `mycodex`; do NOT use `taiyo`** (replaces the 2026-11-27 "taiyo only" rule). taiyo's suspended tasks are re-sent to mycodex as new tasks with the old report attached.
+- 2026-12-10 user: the emulator may be started (ART checks before merges are unblocked). GIF-as-video plan (option A) approved.
 
 ## Workers: Codex via codex-bridge (2026-11-18 rule; active again with lender taiyo)
 - Implementation workers: **Codex through the `codex-bridge` MCP** (`send_task` → `get_status(wait_sec=50)` → `get_result`; read its `get_guide` once per session). Do NOT launch the Codex CLI (`scripts/codex-worker.sh`, `codex:codex-rescue`).
