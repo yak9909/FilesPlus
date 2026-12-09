@@ -1,3 +1,9 @@
+## [1.0.0-dev.35](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.34...v1.0.0-dev.35) (2026-12-09)
+
+### 🐛 Bug Fixes
+
+* Retry SMB folder listing once when the server closes the handle ([b47c060](https://github.com/yak9909/FilesPlus/commit/b47c060fd706aaa0718bbe32cffb3c8f95dd72ae))
+
 ## [1.0.0-dev.34](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.33...v1.0.0-dev.34) (2026-11-24)
 
 ### ✨ New Features
