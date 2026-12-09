@@ -1,3 +1,9 @@
+## [1.0.0-dev.36](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.35...v1.0.0-dev.36) (2026-12-09)
+
+### 🐛 Bug Fixes
+
+* Open the tapped file in the storage browser preview ([d1af96f](https://github.com/yak9909/FilesPlus/commit/d1af96ff04ffa5d98cd6924c29d7b97366ffd4b5))
+
 ## [1.0.0-dev.35](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.34...v1.0.0-dev.35) (2026-12-09)
 
 ### 🐛 Bug Fixes
