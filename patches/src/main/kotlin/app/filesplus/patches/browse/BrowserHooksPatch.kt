@@ -164,6 +164,7 @@ internal val browserHooksPatch = bytecodePatch {
         val storage = mutableClassDefBy(nativeFilePopup.definingClass)
         val filePopup = storage.methods.single { it.toString() == nativeFilePopup.toString() }
         val fileType = filePopup.parameterTypes[2].toString()
+        installPreviewStartIndex(storage.type, fileType)
         // The folder-click handler identifies its target by parameter, independent of unrelated provider casts.
         val folderClick = storage.methods.one("storage folder click target") {
             it.returnType == "Z" && it.parameterTypes.size == 2 &&
