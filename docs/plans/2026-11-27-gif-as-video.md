@@ -1,7 +1,7 @@
 # GIF as video — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-> Project rule: implementation by codex-bridge lender **taiyo** (gpt-6.2-sol), review by an Opus 5.5 subagent, ART check on the emulator before merge (only when the user allows starting it).
+> Project rule: the main session implements (native), review by an Opus 5.5 subagent, ART check on the emulator before merge (only when the user allows starting it).
 
 **Goal:** An animated GIF opens in the app's own preview as a video: the original video page, seek bar, play/pause, speed and double-tap skip work on it.
 
