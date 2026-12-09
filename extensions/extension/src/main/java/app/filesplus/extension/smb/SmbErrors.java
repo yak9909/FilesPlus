@@ -29,6 +29,11 @@ public final class SmbErrors {
     private static final Set<String> BROKEN = new HashSet<>(Arrays.asList("STATUS_NETWORK_NAME_DELETED",
             "STATUS_USER_SESSION_DELETED", "STATUS_NETWORK_SESSION_EXPIRED", "STATUS_CONNECTION_DISCONNECTED",
             "STATUS_CONNECTION_RESET"));
+    // The server dropped the handle of an otherwise healthy request (seen while listing a share root).
+    // Compared by code: smbj 0.15 has no enum names for INVALID_HANDLE and FILE_FORCED_CLOSED.
+    private static final long STATUS_FILE_CLOSED = 0xC0000128L;
+    private static final long STATUS_INVALID_HANDLE = 0xC0000008L;
+    private static final long STATUS_FILE_FORCED_CLOSED = 0xC00000B6L;
 
     private SmbErrors() {}
 
@@ -114,6 +119,17 @@ public final class SmbErrors {
         }
         SMBApiException api = find(t, SMBApiException.class);
         return api != null && BROKEN.contains(statusName(api));
+    }
+
+    /**
+     * True when the server closed the handle a request was using. Only read-only calls retry on this, on a new
+     * connection (the session is replaced): a write may already have taken effect (DESIGN §10.9).
+     */
+    public static boolean isHandleLost(Throwable t) {
+        SMBApiException api = find(t, SMBApiException.class);
+        if (api == null) return false;
+        long code = api.getStatusCode() & 0xFFFFFFFFL;
+        return code == STATUS_FILE_CLOSED || code == STATUS_INVALID_HANDLE || code == STATUS_FILE_FORCED_CLOSED;
     }
 
     /** One line such as "SMBApiException: STATUS_LOGON_FAILURE" or "ConnectException: ... <- root cause". */
