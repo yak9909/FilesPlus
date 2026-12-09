@@ -70,11 +70,20 @@ public interface Fs {
     List<String> list(String folder) throws IOException;
     List<String> list(String folder, int limit) throws IOException;
     long freeSpace(String folder) throws IOException;
+
+    /** Appends a complete newline-terminated record and syncs it, fencing any previous torn tail. */
+    default void appendJournal(String path, byte[] record) throws IOException {
+        throw new IOException("Journal storage is unavailable: " + path);
+    }
     void rename(String from, String to) throws IOException;
     void syncDirectory(String folder) throws IOException;
     /** Removes a non-directory entry itself, without following links. */
     void unlink(String path) throws IOException;
     void setMtime(String path, FileTime mtime) throws IOException;
+
+    final class CrossDevice extends IOException {
+        public CrossDevice(Throwable cause) { super("Cross-device rename", cause); }
+    }
 
     final class NoSpace extends IOException {
         public NoSpace(Throwable cause) { super("No space left on destination", cause); }

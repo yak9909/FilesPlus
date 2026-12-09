@@ -11,6 +11,7 @@ import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.DirectoryStream;
@@ -212,10 +213,30 @@ public final class LocalFs implements Fs {
         }
     }
 
+    @Override public void appendJournal(String path, byte[] record) throws IOException {
+        Stat before = lstat(path);
+        if (before != null && before.type != Type.FILE) throw new IOException("Invalid journal file: " + path);
+        try (RandomAccessFile file = new RandomAccessFile(path, "rw")) {
+            long length = file.length();
+            if (length > 0) {
+                file.seek(length - 1);
+                if (file.read() != '\n') {
+                    // An interrupted record can even be valid JSON without its terminating newline.
+                    file.write('!');
+                    file.write('\n');
+                }
+            }
+            file.write(record);
+            file.getFD().sync();
+        }
+        if (before == null) syncDirectory(new File(path).getParent());
+    }
+
     @Override public void rename(String from, String to) throws IOException {
         try {
             Os.rename(from, to);
         } catch (ErrnoException e) {
+            if (e.errno == OsConstants.EXDEV) throw new CrossDevice(e);
             if (e.errno == OsConstants.ENOTEMPTY) throw new DirectoryNotEmptyException(to);
             if (e.errno == OsConstants.EEXIST) throw new FileAlreadyExistsException(to);
             throw io(e, from + " -> " + to);

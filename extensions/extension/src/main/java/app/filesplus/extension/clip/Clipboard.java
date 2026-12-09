@@ -24,9 +24,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * The FilesPlus clipboard (DESIGN 5.12.2): a list of files and folders kept in
  * SharedPreferences {@code filesplus_clipboard} so it survives the process being killed. Contents older than
  * 24 hours are dropped by {@link #get}.
- * The same file keeps the records of running and cut-short pastes (see {@link #beginPaste}).
- *
- * <p>Temporary names are persisted before creation. Startup cleanup is delegated to InterruptedPastes.
  */
 public final class Clipboard {
     private static final String AREA = "clip";
@@ -34,22 +31,13 @@ public final class Clipboard {
     private static final String KEY_MODE = "mode";
     private static final String KEY_CREATED = "createdAt";
     private static final String KEY_ITEMS = "items";
-    /**
-     * JSON object of the pastes running now: key "<process>:<token>" -> {proc, dest, at, reserved[], parts[]}. A record of
-     * another process is a paste that was cut short (the process died) and is moved to KEY_INTERRUPTED.
-     */
     private static final String KEY_PASTE = "paste";
-    /** JSON array of cut-short pastes: {dest, at, reserved[], parts[], partFolders[], toasted}. Kept until the user dismisses them. */
     private static final String KEY_INTERRUPTED = "interrupted";
-    private static final int MAX_INTERRUPTED = 20;
     static final long MAX_AGE_MS = 24L * 60 * 60 * 1000;
-    /** Tells this process's pastes from those of a process that died. */
-    private static final String PROCESS = Long.toHexString(System.nanoTime() ^ (System.currentTimeMillis() << 20));
 
     private static final Object LOCK = new Object();
     private static final List<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
     private static volatile String prefsName = DEFAULT_PREFS;
-    private static long lastToken;
 
     private Clipboard() {}
 
@@ -154,307 +142,110 @@ public final class Clipboard {
         LISTENERS.remove(listener);
     }
 
-    // ---- paste marker (an interrupted paste is never resumed automatically) ----------------------------------
+    /** Old records lacked reservation identity. Only their exact recorded temporary entries are cleaned. */
+    static final class Interrupted {
+        final String destination;
+        final List<String> reserved;
+        final List<String> parts;
+        final List<String> partFolders;
+        final boolean reported;
 
-    /** A paste that was cut short by the process dying (ColorOS). Only recorded temporary entries can be cleaned on startup. */
-    public static final class Interrupted {
-        /** The folder the paste was going into. */
-        public final String destination;
-        public final long at;
-        /**
-         * The names that were reserved (a 0-byte file or an empty folder created before the rename) when the
-         * paste stopped. One of them can still be that placeholder: a stray empty file or folder.
-         */
-        public final List<String> reserved;
-        /** Exact paths of temporary files still eligible for startup cleanup. */
-        public final List<String> parts;
-        public final List<String> partFolders;
-        /** The "interrupted" toast was already shown for it. */
-        public final boolean toasted;
-
-        Interrupted(String destination, long at, List<String> reserved, boolean toasted) {
-            this(destination, at, reserved, Collections.emptyList(), Collections.emptyList(), toasted);
+        Interrupted(JSONObject record) {
+            destination = record.optString("dest");
+            reserved = names(record, "reserved");
+            parts = names(record, "parts");
+            partFolders = names(record, "partFolders");
+            reported = record.optBoolean("reported", false);
         }
+    }
 
-        Interrupted(String destination, long at, List<String> reserved, List<String> parts,
-                    List<String> partFolders, boolean toasted) {
-            this.destination = destination;
-            this.at = at;
-            this.reserved = Collections.unmodifiableList(reserved);
-            this.parts = Collections.unmodifiableList(parts);
-            this.partFolders = Collections.unmodifiableList(partFolders);
-            this.toasted = toasted;
+    /** What is left of the legacy records after a startup cleanup. */
+    public static final class Legacy {
+        /** Paths still waiting for cleanup or inspection (listed in Diagnostics). */
+        public final List<String> remaining;
+        /** Paths in records that were not reported to the user before. */
+        public final int unreported;
+
+        Legacy(List<String> remaining, int unreported) {
+            this.remaining = remaining;
+            this.unreported = unreported;
         }
     }
 
     /**
-     * Records that a paste into {@code destination} started and returns its token. Records left by a process that
-     * died are first moved to the interrupted list (never overwritten).
+     * Cleans the legacy records' exact temporary entries. A record is dropped only when nothing of it remains;
+     * otherwise it is kept with just the remaining paths (for example on an unmounted SD card) and retried at the
+     * next start.
      */
-    public static long beginPaste(Context context, String destination) {
+    public static Legacy migrateInterrupted(Context context) {
+        List<String> remaining = new ArrayList<>();
+        int unreported = 0;
         synchronized (LOCK) {
-            SharedPreferences prefs = prefs(context);
+            SharedPreferences store = prefs(context);
+            if (!store.contains(KEY_PASTE) && !store.contains(KEY_INTERRUPTED)) return new Legacy(remaining, 0);
+            List<Interrupted> records = new ArrayList<>();
             try {
-                promoteStale(prefs);
-                long token = ++lastToken;
-                JSONObject all = readObject(prefs, KEY_PASTE);
-                all.put(PROCESS + ":" + token, new JSONObject().put("proc", PROCESS).put("dest", destination)
-                        .put("at", System.currentTimeMillis()).put("reserved", new JSONArray()));
-                prefs.edit().putString(KEY_PASTE, all.toString()).commit();
-                return token;
-            } catch (Throwable t) {
-                DiagLog.e(AREA, "Cannot record the start of a paste", t);
-                return ++lastToken;
-            }
-        }
-    }
-
-    /**
-     * Records that {@code path} was reserved for the rename that follows right now. Written to disk before the
-     * rename, so a process that dies in between leaves the name in the interrupted record.
-     */
-    public static void reserve(Context context, long token, String path) {
-        changeReserved(context, token, path, true);
-    }
-
-    /** The rename of {@code path} is over (done, or failed and the placeholder removed). */
-    public static void unreserve(Context context, long token, String path) {
-        changeReserved(context, token, path, false);
-    }
-
-    public static boolean recordPart(Context context, long token, String path) {
-        return recordPart(context, token, path, false);
-    }
-
-    public static boolean recordPart(Context context, long token, String path, boolean directory) {
-        return changeName(context, token, directory ? "partFolders" : "parts", path, true);
-    }
-
-    public static void forgetPart(Context context, long token, String path, boolean directory) {
-        changeName(context, token, directory ? "partFolders" : "parts", path, false);
-    }
-
-    private static void changeReserved(Context context, long token, String path, boolean add) {
-        changeName(context, token, "reserved", path, add);
-    }
-
-    private static boolean changeName(Context context, long token, String field, String path, boolean add) {
-        synchronized (LOCK) {
-            SharedPreferences prefs = prefs(context);
-            try {
-                JSONObject all = readObject(prefs, KEY_PASTE);
-                JSONObject record = all.optJSONObject(PROCESS + ":" + token);
-                if (record == null) return false;
-                JSONArray old = record.optJSONArray(field);
-                JSONArray names = new JSONArray();
-                if (old != null) for (int i = 0; i < old.length(); i++) {
-                    if (!path.equals(old.getString(i))) names.put(old.getString(i));
-                }
-                if (add) names.put(path);
-                record.put(field, names);
-                boolean saved = prefs.edit().putString(KEY_PASTE, all.toString()).commit();
-                if (!saved) DiagLog.e(AREA, "Cannot save " + field + " for " + path, null);
-                return saved;
-            } catch (Throwable t) {
-                DiagLog.e(AREA, "Cannot update " + field + " for " + path, t);
-                return false;
-            }
-        }
-    }
-
-    /** The paste has finished. A record with an empty proc is kept only for part cleanup. */
-    public static void endPaste(Context context, long token) {
-        synchronized (LOCK) {
-            SharedPreferences prefs = prefs(context);
-            try {
-                JSONObject all = readObject(prefs, KEY_PASTE);
-                String key = PROCESS + ":" + token;
-                JSONObject record = all.optJSONObject(key);
-                if (record != null && hasParts(record)) record.put("proc", "");
-                else all.remove(key);
-                SharedPreferences.Editor editor = prefs.edit();
-                if (all.length() == 0) editor.remove(KEY_PASTE);
-                else editor.putString(KEY_PASTE, all.toString());
-                editor.commit();
-            } catch (Throwable t) {
-                DiagLog.e(AREA, "Cannot clear the paste record", t);
-            }
-        }
-    }
-
-    /** Pastes that were cut short, oldest first. They stay until {@link #dismissInterrupted}. */
-    public static List<Interrupted> interrupted(Context context) {
-        synchronized (LOCK) {
-            try {
-                SharedPreferences prefs = prefs(context);
-                promoteStale(prefs);
-                return readInterrupted(prefs);
-            } catch (Throwable t) {
-                DiagLog.e(AREA, "Cannot read the interrupted pastes", t);
-                return Collections.emptyList();
-            }
-        }
-    }
-
-    private static List<Interrupted> readInterrupted(SharedPreferences prefs) throws Exception {
-        List<Interrupted> out = new ArrayList<>();
-        JSONArray list = readArray(prefs, KEY_INTERRUPTED);
-        for (int i = 0; i < list.length(); i++) {
-            JSONObject o = list.getJSONObject(i);
-            out.add(new Interrupted(o.optString("dest", ""), o.optLong("at", 0),
-                    names(o, "reserved"), names(o, "parts"), names(o, "partFolders"), o.optBoolean("toasted", false)));
-        }
-        return out;
-    }
-
-    /** The toast for the interrupted pastes was shown; the records stay for the diagnostics page. */
-    public static void markInterruptedToasted(Context context) {
-        synchronized (LOCK) {
-            SharedPreferences prefs = prefs(context);
-            try {
-                JSONArray list = readArray(prefs, KEY_INTERRUPTED);
-                for (int i = 0; i < list.length(); i++) list.getJSONObject(i).put("toasted", true);
-                prefs.edit().putString(KEY_INTERRUPTED, list.toString()).commit();
-            } catch (Throwable t) {
-                DiagLog.e(AREA, "Cannot update the interrupted pastes", t);
-            }
-        }
-    }
-
-    /** Forget reviewed records once they no longer have temporary files to clean. */
-    public static void dismissInterrupted(Context context) {
-        synchronized (LOCK) {
-            try {
-                SharedPreferences prefs = prefs(context);
-                JSONArray list = readArray(prefs, KEY_INTERRUPTED);
-                for (int i = list.length() - 1; i >= 0; i--) {
-                    JSONObject record = list.optJSONObject(i);
-                    if (record != null && !hasParts(record)) list.remove(i);
-                }
-                if (!prefs.edit().putString(KEY_INTERRUPTED, list.toString()).commit()) {
-                    DiagLog.e(AREA, "Cannot dismiss interrupted pastes", null);
+                JSONObject running = new JSONObject(store.getString(KEY_PASTE, "{}"));
+                java.util.Iterator<String> keys = running.keys();
+                while (keys.hasNext()) {
+                    JSONObject record = running.optJSONObject(keys.next());
+                    if (record != null) records.add(new Interrupted(record));
                 }
             } catch (Throwable t) {
-                DiagLog.e(AREA, "Cannot dismiss interrupted pastes", t);
+                DiagLog.e(AREA, "Unreadable legacy running pastes", t);
             }
-        }
-    }
-
-    /** Runs as the first file-executor task after application initialization. */
-    public static void recoverInterrupted(Context context) {
-        try {
-            SharedPreferences prefs;
-            List<Interrupted> snapshot;
-            synchronized (LOCK) {
-                prefs = prefs(context);
-                promoteStale(prefs);
-                snapshot = readInterrupted(prefs);
-            }
-
-            Map<String, Set<String>> resolved = new LinkedHashMap<>();
-            for (Interrupted record : snapshot) {
-                if (record.parts.isEmpty() && record.partFolders.isEmpty()) continue;
-                List<String> remaining = InterruptedPastes.cleanParts(context, record);
-                Set<String> removed = new HashSet<>(record.parts);
-                removed.addAll(record.partFolders);
-                removed.removeAll(remaining);
-                if (!removed.isEmpty()) resolved.computeIfAbsent(record.destination, key -> new HashSet<>())
-                        .addAll(removed);
-            }
-            if (resolved.isEmpty()) return;
-
-            synchronized (LOCK) {
-                // Merge into the current records so concurrent diagnostics edits are preserved.
-                JSONArray list = readArray(prefs, KEY_INTERRUPTED);
-                boolean changed = false;
-                for (int i = 0; i < list.length(); i++) {
-                    JSONObject record = list.getJSONObject(i);
-                    Set<String> removed = resolved.get(record.optString("dest"));
-                    if (removed == null) continue;
-                    for (String field : new String[]{"parts", "partFolders"}) {
-                        List<String> parts = names(record, field);
-                        if (!parts.removeAll(removed)) continue;
-                        record.put(field, new JSONArray(parts));
-                        changed = true;
-                    }
+            try {
+                JSONArray interrupted = new JSONArray(store.getString(KEY_INTERRUPTED, "[]"));
+                for (int i = 0; i < interrupted.length(); i++) {
+                    JSONObject record = interrupted.optJSONObject(i);
+                    if (record != null) records.add(new Interrupted(record));
                 }
-                if (changed && !prefs.edit().putString(KEY_INTERRUPTED, list.toString()).commit()) {
-                    DiagLog.e(AREA, "Cannot save interrupted move cleanup", null);
-                }
+            } catch (Throwable t) {
+                DiagLog.e(AREA, "Unreadable legacy interrupted pastes", t);
             }
-        } catch (Throwable t) {
-            DiagLog.e(AREA, "Cannot recover interrupted moves", t);
+            JSONArray kept = new JSONArray();
+            for (Interrupted record : records) {
+                List<String> left = InterruptedPastes.cleanParts(context, record);
+                boolean mounted = InterruptedPastes.mounted(context, record.destination);
+                List<String> reserved = new ArrayList<>();
+                for (String path : record.reserved) {
+                    // An unmounted volume cannot show whether the placeholder is still there: keep it.
+                    if (!mounted || InterruptedPastes.mightBePlaceholder(path)) reserved.add(path);
+                }
+                if (left.isEmpty() && reserved.isEmpty()) continue;
+                List<String> parts = new ArrayList<>();
+                List<String> partFolders = new ArrayList<>();
+                for (String path : left) {
+                    if (record.parts.contains(path)) parts.add(path);
+                    else partFolders.add(path);
+                }
+                try {
+                    kept.put(new JSONObject().put("dest", record.destination).put("reported", true)
+                            .put("reserved", new JSONArray(reserved)).put("parts", new JSONArray(parts))
+                            .put("partFolders", new JSONArray(partFolders)));
+                } catch (Throwable t) {
+                    DiagLog.e(AREA, "Cannot keep legacy record for " + record.destination, t);
+                }
+                remaining.addAll(left);
+                remaining.addAll(reserved);
+                if (!record.reported) unreported += left.size() + reserved.size();
+            }
+            SharedPreferences.Editor edit = store.edit().remove(KEY_PASTE);
+            if (kept.length() == 0) edit.remove(KEY_INTERRUPTED);
+            else edit.putString(KEY_INTERRUPTED, kept.toString());
+            if (!edit.commit()) DiagLog.e(AREA, "Cannot update legacy interrupted paste records", null);
         }
-    }
-
-    private static boolean hasParts(JSONObject record) {
-        return !names(record, "parts").isEmpty() || !names(record, "partFolders").isEmpty();
+        return new Legacy(remaining, unreported);
     }
 
     private static List<String> names(JSONObject record, String field) {
         List<String> paths = new ArrayList<>();
-        JSONArray names = record.optJSONArray(field);
-        if (names != null) for (int i = 0; i < names.length(); i++) {
-            String path = names.optString(i, "");
+        JSONArray array = record.optJSONArray(field);
+        if (array != null) for (int i = 0; i < array.length(); i++) {
+            String path = array.optString(i, "");
             if (!path.isEmpty()) paths.add(path);
         }
         return paths;
-    }
-
-    /** Moves records of earlier processes from the running list to the interrupted list. */
-    private static void promoteStale(SharedPreferences prefs) throws Exception {
-        JSONObject all = readObject(prefs, KEY_PASTE);
-        if (all.length() == 0) return;
-        JSONObject keep = new JSONObject();
-        JSONArray list = readArray(prefs, KEY_INTERRUPTED);
-        boolean moved = false;
-        java.util.Iterator<String> keys = all.keys();
-        while (keys.hasNext()) {
-            String key = keys.next();
-            JSONObject record = all.getJSONObject(key);
-            String process = record.optString("proc");
-            if (PROCESS.equals(process)) {
-                keep.put(key, record);
-            } else {
-                list.put(new JSONObject().put("dest", record.optString("dest", "")).put("at", record.optLong("at", 0))
-                        .put("reserved", record.optJSONArray("reserved") == null ? new JSONArray()
-                                : record.optJSONArray("reserved"))
-                        .put("parts", new JSONArray(names(record, "parts")))
-                        .put("partFolders", new JSONArray(names(record, "partFolders")))
-                        .put("toasted", process.isEmpty()));
-                moved = true;
-            }
-        }
-        if (!moved) return;
-        for (int i = 0; list.length() > MAX_INTERRUPTED && i < list.length();) {
-            if (!hasParts(list.getJSONObject(i))) list.remove(i);
-            else i++;
-        }
-        SharedPreferences.Editor editor = prefs.edit().putString(KEY_INTERRUPTED, list.toString());
-        if (keep.length() == 0) editor.remove(KEY_PASTE);
-        else editor.putString(KEY_PASTE, keep.toString());
-        editor.commit();
-        DiagLog.i(AREA, "Interrupted paste or pending part cleanup recorded (see Diagnostics)");
-    }
-
-    private static JSONObject readObject(SharedPreferences prefs, String key) {
-        try {
-            String raw = prefs.getString(key, null);
-            return raw == null ? new JSONObject() : new JSONObject(raw);
-        } catch (Throwable t) {
-            DiagLog.e(AREA, "Unreadable " + key + ", ignored", t);
-            return new JSONObject();
-        }
-    }
-
-    private static JSONArray readArray(SharedPreferences prefs, String key) {
-        try {
-            String raw = prefs.getString(key, null);
-            return raw == null ? new JSONArray() : new JSONArray(raw);
-        } catch (Throwable t) {
-            DiagLog.e(AREA, "Unreadable " + key + ", ignored", t);
-            return new JSONArray();
-        }
     }
 
     // ---- storage ----------------------------------------------------------------------------------------------
@@ -471,20 +262,6 @@ public final class Clipboard {
     static void dropStore(Context context, String name) {
         Context app = ModKit.context() != null ? ModKit.context() : context;
         app.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit();
-    }
-
-    /** Test hook: simulate a dead process without killing the diagnostics activity. */
-    static void injectDeadPasteForTest(Context context, String destination, List<String> reserved) throws Exception {
-        synchronized (LOCK) {
-            if (DEFAULT_PREFS.equals(prefsName)) throw new IllegalStateException("Test store required");
-            SharedPreferences store = prefs(context);
-            JSONObject all = readObject(store, KEY_PASTE);
-            JSONArray names = new JSONArray();
-            for (String path : reserved) names.put(path);
-            all.put("dead-test:1", new JSONObject().put("proc", "dead-test").put("dest", destination)
-                    .put("at", System.currentTimeMillis()).put("reserved", names));
-            store.edit().putString(KEY_PASTE, all.toString()).commit();
-        }
     }
 
     private static SharedPreferences prefs(Context context) {

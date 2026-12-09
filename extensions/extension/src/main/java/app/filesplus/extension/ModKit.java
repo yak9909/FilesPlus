@@ -3,8 +3,8 @@ package app.filesplus.extension;
 import android.app.Application;
 import android.content.Context;
 
-import app.filesplus.extension.clip.Clipboard;
 import app.filesplus.extension.foldertabs.TabMove;
+import app.filesplus.extension.move.OperationJournal;
 
 /** Global entry of the extension. {@link #init} is called once from Application.onCreate. */
 public final class ModKit {
@@ -21,7 +21,7 @@ public final class ModKit {
             DiagLog.i("init", "ModKit initialized");
             // A secondary app process must not treat the main process's active parts as stale.
             if (Application.getProcessName().equals(appContext.getApplicationInfo().processName)) {
-                TabMove.fileExecutor().execute(() -> Clipboard.recoverInterrupted(appContext));
+                TabMove.fileExecutor().execute(() -> OperationJournal.start(appContext));
             }
             if (CrashLog.exists()) DiagLog.i("init", "A crash was recorded; see Diagnostics -> Last crash");
         } catch (Throwable t) {

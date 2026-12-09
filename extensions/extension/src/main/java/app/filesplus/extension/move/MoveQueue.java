@@ -13,6 +13,7 @@ import app.filesplus.extension.clip.Clipboard;
 import app.filesplus.extension.clip.PasteRules;
 import app.filesplus.extension.clip.PasteTarget;
 import app.filesplus.extension.foldertabs.TabMove;
+import app.filesplus.extension.ops.Journal;
 import app.filesplus.extension.ops.VerifiedCopy;
 import app.filesplus.extension.ops.VerifiedFolderMove;
 
@@ -89,8 +90,7 @@ public final class MoveQueue {
         final List<ClipItem> present = new ArrayList<>();
         final VerifiedCopy.Job copyJob = new VerifiedCopy.Job();
         VerifiedFolderMove.PasteBudget budget;
-        /** The record of this paste in {@link Clipboard#beginPaste}. */
-        long token;
+        Journal.Job record;
 
         PasteJob(Clipboard.State state, PasteCallback callback) {
             this.state = state;
@@ -267,7 +267,12 @@ public final class MoveQueue {
                     job.batch.destinationLogged = true;
                 }
                 if (first) DiagLog.e(AREA, "Destination unusable: " + destination, null);
-                result.failed = 1;
+                if (job.batch.paste != null && job.paths != null) {
+                    for (String path : job.paths) {
+                        OperationJournal.fail(job.batch.paste.record.item(path), "DESTINATION_UNAVAILABLE");
+                    }
+                }
+                result.failed = job.paths == null ? 1 : job.paths.size();
             } else {
                 List<String> paths = job.paths != null ? job.paths : TabMove.pathsOf(job.batch.app, new long[]{job.id});
                 if (paths.isEmpty()) {
@@ -275,36 +280,10 @@ public final class MoveQueue {
                     result.failed = 1;
                 } else {
                     Batch batch = job.batch;
-                    TabMove.ReservationListener listener = null;
-                    if (batch.paste != null) {
-                        long token = batch.paste.token;
-                        listener = new TabMove.ReservationListener() {
-                            @Override public void reserved(File target) {
-                                Clipboard.reserve(batch.app, token, target.getPath());
-                            }
-
-                            @Override public void done(File target) {
-                                Clipboard.unreserve(batch.app, token, target.getPath());
-                            }
-
-                            @Override public void partStarted(File part, boolean directory) throws IOException {
-                                if (!Clipboard.recordPart(batch.app, token, part.getPath(), directory)) {
-                                    throw new IOException("Cannot record temporary path: " + part);
-                                }
-                            }
-
-                            @Override public void partFinished(File part, boolean directory) {
-                                Clipboard.forgetPart(batch.app, token, part.getPath(), directory);
-                            }
-                        };
-                    }
                     if (batch.paste == null) {
                         result = TabMove.move(batch.app, paths, destination);
-                    } else if (batch.paste.state.mode == Clipboard.Mode.COPY) {
-                        result = TabMove.copy(batch.app, paths, destination, listener, batch.paste.copyJob,
-                                batch.paste.budget);
                     } else {
-                        result = TabMove.move(batch.app, paths, destination, listener, batch.paste.copyJob,
+                        result = TabMove.transfer(batch.app, paths, batch.paste.record, batch.paste.copyJob,
                                 batch.paste.budget);
                     }
                 }
@@ -428,9 +407,7 @@ public final class MoveQueue {
     /** Runs on the file thread: re-checks the rules, drops missing items, defers playing ones, transfers the rest. */
     private static void plan(Context context, PasteJob paste, File dest, boolean createIfMissing,
                              List<ClipItem> claimed) {
-        boolean started = false;
         try {
-            warnInterrupted(context);
             PasteRules.Result check = PasteRules.check(paste.state, PasteTarget.ofFolder(dest, createIfMissing));
             if (!check.ok) {
                 release(claimed);
@@ -458,15 +435,17 @@ public final class MoveQueue {
                 reportPaste(context, paste);
                 return;
             }
+            paste.record = OperationJournal.begin(context, dest, presentPaths, paste.state.mode == Clipboard.Mode.COPY,
+                    PasteRules.MAX_ITEMS + 1);
             if (!dest.isDirectory() && createIfMissing && !dest.mkdir() && !dest.isDirectory()) {
                 release(claimed);
                 paste.result.refused = PasteRules.Reason.NOT_WRITABLE;
+                for (Journal.Item item : paste.record.items) OperationJournal.fail(item, "DESTINATION_UNAVAILABLE");
+                TabMove.closeJournal(paste.record);
                 reportPaste(context, paste);
                 return;
             }
             release(missingPaths);
-            paste.token = Clipboard.beginPaste(context, dest.getCanonicalPath());
-            started = true;
 
             // Decide in one step which items wait for the preview and set the counter before anything can finish.
             Batch batch;
@@ -504,31 +483,10 @@ public final class MoveQueue {
         } catch (Throwable t) {
             DiagLog.e(AREA, "paste plan failed", t);
             release(claimed);
-            if (started) Clipboard.endPaste(context, paste.token);
+            TabMove.closeJournal(paste.record);
             paste.result.refused = PasteRules.Reason.NOT_WRITABLE;
             reportPaste(context, paste);
         }
-    }
-
-    /**
-     * A paste that was cut short by the process dying may have left a 0-byte placeholder (or an empty folder) at
-     * the name it had reserved. Say so once, at the next paste; the record stays in Diagnostics until dismissed.
-     * Nothing is deleted or resumed.
-     */
-    private static void warnInterrupted(Context context) {
-        List<Clipboard.Interrupted> fresh = new ArrayList<>();
-        for (Clipboard.Interrupted record : Clipboard.interrupted(context)) {
-            if (!record.toasted) fresh.add(record);
-        }
-        if (fresh.isEmpty()) return;
-        Clipboard.markInterruptedToasted(context);
-        String folder = fresh.get(fresh.size() - 1).destination;
-        boolean ja = "ja".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage());
-        String more = fresh.size() > 1 ? (ja ? "（ほか " + (fresh.size() - 1) + " 件）" : " (and " + (fresh.size() - 1) + " more)") : "";
-        toast(context, ja ? "前回の貼り付けが途中で止まりました: " + folder + more
-                + "。0 バイトのファイルが残っていないか確かめてください（診断に記録があります）"
-                : "The previous paste into " + folder + more + " was interrupted; check for leftover 0-byte files"
-                + " (see Diagnostics)");
     }
 
     private static void release(List<?> paths) {
@@ -571,11 +529,7 @@ public final class MoveQueue {
         } catch (Throwable t) {
             DiagLog.e(AREA, "paste finish failed", t);
         } finally {
-            try {
-                Clipboard.endPaste(batch.app, paste.token);
-            } catch (Throwable t) {
-                DiagLog.e(AREA, "paste marker not cleared", t);
-            }
+            TabMove.closeJournal(paste.record);
         }
         reportPaste(batch.app, paste);
     }
