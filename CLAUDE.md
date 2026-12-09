@@ -36,17 +36,12 @@ Process (superpowers skills are installed; user rules below override the skills)
 - **ART check before every merge that changes patches** (added 2026-11-23 after dev.19/20 crashed on the phone with a VerifyError that the build and patch application did not catch): start the emulator (`$LOCALAPPDATA/Android/Sdk/emulator/emulator.exe -avd fp31 -no-snapshot -no-audio -gpu swiftshader_indirect`, Android 12 x86_64, the user allowed it) and run `bash scripts/emu-verify.sh <abs .mpp>` → must print `Rejected methods: 0`. Smoke-test the touched screens on the emulator too (adb is fine on the emulator; only the user's phone is off-limits).
 - Smali pitfall: `addInstructions(index > 0, smali)` does NOT remap the snippet's own labels (branches land `index` instructions early). Use `addInstructionsWithLabels` whenever a snippet with labels goes anywhere but index 0 of an empty method.
 - Not used: `planning-with-files` (overlaps HANDOFF.md; its hooks add noise).
-- Commit one task per commit (`feat:`/`fix:`/`chore:`) so CI does not make extra releases. The usage guard and the user's rules override superpowers' "do not stop between tasks".
+- Commit one task per commit (`feat:`/`fix:`/`chore:`) so CI does not make extra releases. The user's rules (merge/push/release, batched on-device testing) override superpowers' "do not stop between tasks".
 
 Review (separate reviewer subagent, per `superpowers:requesting-code-review`; review only — never implementation):
 - Reviewer model **Opus 5.5** for per-task reviews and the final whole-branch review; Sonnet only for trivial diffs and scoped re-reviews of small fix diffs.
 - Hand the reviewer the diff as a file plus the requirements. Do not pre-judge findings.
 - The main session fixes Critical/Important findings itself before merge; note Minor ones in HANDOFF.md.
-- Reviews cost usage: the usage-guard limits below always win — stop gracefully instead of downgrading review quality.
-
-Usage limit (usage-guard, account-wide):
-- Thresholds: **5-hour window: not watched** (user, 2026-12-10: removed for all projects). Weekly window: not watched in the account config as of 2026-12-10 (`usage_guard.py show`).
-- When the guard notice (「【利用枠の見張り】…」) arrives: **graceful stop, not a hard kill** — start nothing new, let a running build finish, reach a clean checkpoint (no half-applied edits; commit/merge only if reviewed), update `docs/HANDOFF.md`, and tell the user the progress and the next step. Continue only if the user says so.
 
 ## Notes that must survive /clear
 - **Handoff at every stop (user, 2026-11-24)**: whenever work is finished or you need the user's decision, first update `docs/HANDOFF.md` (and the ledger) so the session can be cleared with `/clear` safely, then report/ask.
