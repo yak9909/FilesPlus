@@ -7,7 +7,7 @@
 ## 進行中（2026-12-10）— まずここ
 - **ユーザー決定（2026-12-10）**: (1) **実装はメインのセッションが自分で行う（ネイティブ）**。外部のワーカーやサブエージェントに実装させない。レビューだけは Opus のサブエージェント。(2) エミュレーターは起動してよい（起動は `$LOCALAPPDATA/Android/Sdk/emulator/emulator.exe -avd fp31 -no-snapshot -no-audio -gpu swiftshader_indirect`。PATH に emulator・adb は無い）。(3) GIF の案 A を承認。(4) GIF（DESIGN §5.6）を S6・S7 より先に入れる（11-27 の決定）。
 - **SMB の STATUS_FILE_CLOSED の直し: 済み**（w/smbclosed b47c060 fix、dev にマージ 4f13a2d、push 済み 2026-12-10。ART 0 件）。読み取りだけの操作はハンドルを失ったエラーのとき新しい接続で 1 回やり直す。実機で見る点: 共有なしの接続で共有のルートを何度か開く。
-- **Task 16（ストレージブラウザのプレビューが押したファイルの 1 つ前から始まる）: 実装は済み・未コミット**（worktree `../ModdedFiles-wt/previewindex`、branch `w/previewindex`、BASE 59f1d61、指示書 `../ModdedFiles-wt/research/task-16-brief.md`、報告 `../ModdedFiles-wt/research/task-16-report.md`: build OK、14 Applied、fingerprint 108 本すべて 1 match、自己テスト通過）。原因は `docs/research/2026-11-27-preview-index-p0.md`（窓の先頭の項目を消した分を番号の計算が数えない）。**次: 自分で verify → ART → エミュレーターでストレージブラウザのグリッドから画像・動画を開く → Opus レビュー → `fix:` → dev にマージ → push**（smbclosed のリリースの run が終わってから）。
+- **Task 16（ストレージブラウザのプレビューが押したファイルの 1 つ前から始まる）: 実装は済み・未コミット**（worktree `../ModdedFiles-wt/previewindex`、branch `w/previewindex`、BASE 59f1d61、指示書 `../ModdedFiles-wt/research/task-16-brief.md`、報告 `../ModdedFiles-wt/research/task-16-report.md`: build OK、14 Applied、fingerprint 108 本すべて 1 match、自己テスト通過）。原因は `docs/research/2026-11-27-preview-index-p0.md`（窓の先頭の項目を消した分を番号の計算が数えない）。12-10: メインが `build/verify-out/task-16-verify.ps1` を流し直し中、Opus レビュー中（差分 `../ModdedFiles-wt/research/task-16-review.diff`）。**次: 自分で verify → ART → エミュレーターでストレージブラウザのグリッドから画像・動画を開く → Opus レビュー → `fix:` → dev にマージ → push**（smbclosed のリリースの run が終わってから）。
 - **S5（journal と回復、診断の「操作の記録」「未完了の操作」）: 実装済み・未コミット**（worktree `../ModdedFiles-wt/screens`、BASE 59f1d61、ledger `../ModdedFiles-wt/screens/.superpowers/sdd/2026-11-12-original-screens/`）。メインの verify 通過（ALL PASS、dex 54,986）。Opus レビュー: Critical 0、Important 5（`task-s5-review.md`）。**次: 直し 1 回目を自分で（`task-s5-fix1-brief.md` の項目）→ `task-s5-verify.ps1` → ART → エミュレーターで貼り付けの途中でプロセスを止めて再起動・回復、診断の 2 行 → 再レビュー（差分は 59f1d61 からの全体）→ `feat:` → マージ → push。**
 - **その次**: Task 15（ストレージブラウザのグリッドで動画にも名前を出す。DESIGN §5.12.7 の先頭、`task-15-brief.md`。worktree `screens` で S5 のあと）→ GIF（計画書 `docs/plans/2026-11-27-gif-as-video.md`、G1 → G2 → G3、新しい worktree `../ModdedFiles-wt/gif`、branch `w/gif`）。
 - 残っている worktree: `../ModdedFiles-wt/move`（U3 プレビューの移動、凍結。DESIGN P8 に反する自前の UI のため、マージしない。ロジックは §5.11 の作り直しで使うかもしれない）。
@@ -140,7 +140,6 @@
 - superpowers を導入済み。運用は CLAUDE.md の「Process」「Review」に書いた。メインは今のセッションのモデル（助言 Opus 5.5）。レビューは別のサブエージェントで、既定は Opus 5.5（小さな差分と再確認だけ Sonnet）。複数タスクの機能は `docs/plans/` に計画書。planning-with-files と Codex の stop-time review gate は使わない。
 - 動いているワーカーはなし。worktree `E:/Projects/ModdedFiles-wt/{tabs,preview,queue}` は不要になったら消してよい。
 - ワーカーは**同時に1つまで**。
-- 利用枠の見張り: 5時間枠 80%・週間枠 95% で中断処理（強制終了ではない。CLAUDE.md 参照）。
 
 ## 再開したらやること（順番）
 0. **Phase 4（SMB）は進行中**（ユーザー指示 2026-11-12）。計画書 `docs/plans/2026-11-12-smb.md`、調査と決定は DESIGN §5.3。**タスク1（smbj 同梱＋診断の「SMB テスト」）は `dev` にマージ済み（dev.9）**。
