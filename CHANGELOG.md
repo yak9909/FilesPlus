@@ -1,3 +1,9 @@
+## [1.0.0-dev.37](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.36...v1.0.0-dev.37) (2026-12-10)
+
+### ✨ New Features
+
+* Journal file operations and recover interrupted pastes ([63f18b0](https://github.com/yak9909/FilesPlus/commit/63f18b062750d084a79e4f51b534baf8e21edb2e))
+
 ## [1.0.0-dev.36](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.35...v1.0.0-dev.36) (2026-12-09)
 
 ### 🐛 Bug Fixes

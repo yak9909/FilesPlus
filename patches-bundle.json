@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-09T23:22:41",
-  "description": "## [1.0.0-dev.36](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.35...v1.0.0-dev.36) (2026-12-09)\n\n### 🐛 Bug Fixes\n\n* Open the tapped file in the storage browser preview ([d1af96f](https://github.com/yak9909/FilesPlus/commit/d1af96ff04ffa5d98cd6924c29d7b97366ffd4b5))",
-  "download_url": "https://github.com/yak9909/FilesPlus/releases/download/v1.0.0-dev.36/patches-1.0.0-dev.36.mpp",
+  "created_at": "2026-12-10T09:28:52",
+  "description": "## [1.0.0-dev.37](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.36...v1.0.0-dev.37) (2026-12-10)\n\n### ✨ New Features\n\n* Journal file operations and recover interrupted pastes ([63f18b0](https://github.com/yak9909/FilesPlus/commit/63f18b062750d084a79e4f51b534baf8e21edb2e))",
+  "download_url": "https://github.com/yak9909/FilesPlus/releases/download/v1.0.0-dev.37/patches-1.0.0-dev.37.mpp",
   "signature_download_url": "",
-  "version": "1.0.0-dev.36"
+  "version": "1.0.0-dev.37"
 }
