@@ -37,6 +37,8 @@ public final class GifCoreTest {
         run("areaLimit", GifCoreTest::areaLimit);
         run("probeReadsInBlocks", GifCoreTest::probeReadsInBlocks);
         run("interruptedRender", GifCoreTest::interruptedRender);
+        run("cancelledOpen", GifCoreTest::cancelledOpen);
+        run("localUris", GifCoreTest::localUris);
         if (failures.isEmpty()) {
             System.out.println("GIF core: ALL PASS (" + checks + " checks)");
         } else {
@@ -55,6 +57,24 @@ public final class GifCoreTest {
             checks++;
             failures.add(name + ": threw " + t);
         }
+    }
+
+    /** Only files on this device are probed on the main thread (review I5). */
+    private static void localUris() {
+        String pkg = "app.filesplus.files";
+        check("localUris: file", GifUris.isLocal("file", null, pkg));
+        check("localUris: MediaStore", GifUris.isLocal("content", "media", pkg));
+        check("localUris: storage documents", GifUris.isLocal("content", "com.android.externalstorage.documents", pkg));
+        check("localUris: own FileProvider", GifUris.isLocal("content", pkg + ".provider", pkg));
+        check("localUris: CONTENT case", GifUris.isLocal("CONTENT", "media", pkg));
+        check("localUris: own SMB provider is remote", !GifUris.isLocal("content", pkg + ".smb.documents", pkg));
+        check("localUris: another app", !GifUris.isLocal("content", "com.whatsapp.provider.media", pkg));
+        check("localUris: cloud documents", !GifUris.isLocal("content", "com.google.android.apps.docs.storage", pkg));
+        check("localUris: prefix of our package is not ours", !GifUris.isLocal("content", pkg + "x.provider", pkg));
+        check("localUris: http", !GifUris.isLocal("https", "example.com", pkg));
+        check("localUris: no scheme", !GifUris.isLocal(null, "media", pkg));
+        check("localUris: no authority", !GifUris.isLocal("content", null, pkg));
+        check("localUris: no package", !GifUris.isLocal("content", ".provider", ""));
     }
 
     private static void check(String what, boolean ok) {
@@ -414,6 +434,47 @@ public final class GifCoreTest {
         return GifProbe.quick(in, size);
     }
 
+    /** Leaving the page stops the worker's file walks at the next read instead of after the whole file. */
+    private static void cancelledOpen() throws Exception {
+        byte[] bytes = gif(64, 64, new int[]{R, G, B, W}, true, bigFrames(10));
+        int[] reads = {0};
+        boolean[] closed = {false};
+        java.util.function.BooleanSupplier cancelled = () -> closed[0];
+        InputStream counting = new java.io.FilterInputStream(new ByteArrayInputStream(bytes)) {
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                reads[0]++;
+                if (reads[0] == 2) closed[0] = true;
+                return super.read(b, off, Math.min(len, 64));
+            }
+        };
+        boolean stopped = false;
+        try {
+            GifProbe.check(GifCancel.stream(counting, cancelled), bytes.length);
+        } catch (java.util.concurrent.CancellationException expected) {
+            stopped = true;
+        }
+        check("cancelledOpen: the probe stops when the session closes", stopped);
+        check("cancelledOpen: the probe read no further (" + reads[0] + " reads)", reads[0] <= 3);
+        GifDecoder.SeekableSource src = new GifDecoder.SeekableSource() {
+            @Override public int read(long pos, byte[] b, int off, int len) {
+                if (pos >= bytes.length) return -1;
+                int n = (int) Math.min(len, bytes.length - pos);
+                System.arraycopy(bytes, (int) pos, b, off, n);
+                return n;
+            }
+            @Override public long size() { return bytes.length; }
+        };
+        stopped = false;
+        try {
+            GifDecoder.open(GifCancel.source(src, () -> true));
+        } catch (java.util.concurrent.CancellationException expected) {
+            stopped = true;
+        }
+        check("cancelledOpen: the decoder's index walk stops when the session closes", stopped);
+        GifDecoder open = GifDecoder.open(GifCancel.source(src, () -> false));
+        check("cancelledOpen: an open session reads normally", open.frameCount() == 10);
+    }
+
     private static void quickLimits() throws Exception {
         int[] pal = {K, W};
         byte[] still = gif(4, 4, pal, false, frames(1, 4, 4));
@@ -426,6 +487,15 @@ public final class GifCoreTest {
         check("quickLimits: 4097 px is false", !quick(wide, wide.length));
         check("quickLimits: over 100 MB is false", !quick(animated, 100L * 1024 * 1024 + 1));
         check("quickLimits: garbage is false", !quick(new byte[]{1, 2, 3}, 3));
+        byte[] stillLooped = gif(4, 4, pal, true, frames(1, 4, 4));
+        check("quickLimits: one frame with a loop extension is false", !quick(stillLooped, stillLooped.length));
+        // The 64 KiB window ends inside the first frame of a larger file: the loop extension decides.
+        int cut = looped.length / 3; // two equal frames: a third of the file is inside the first one
+        check("quickLimits: window ends after a loop extension is true",
+                GifProbe.quick(new ByteArrayInputStream(looped, 0, cut), 10L * 1024 * 1024));
+        byte[] plain = gif(300, 300, pal, false, frames(2, 300, 300));
+        check("quickLimits: window ends without a loop extension is false",
+                !GifProbe.quick(new ByteArrayInputStream(plain, 0, plain.length / 3), 10L * 1024 * 1024));
     }
 
     private static void truncatedFile() throws Exception {

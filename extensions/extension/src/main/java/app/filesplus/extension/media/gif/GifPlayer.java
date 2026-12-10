@@ -204,10 +204,15 @@ public final class GifPlayer implements SurfaceHolder.Callback {
                 channel = new FileInputStream(pfd.getFileDescriptor()).getChannel();
                 channel.position(0);
                 // Not closed: closing it would close the channel. pfd.close() releases the descriptor.
-                InputStream in = new BufferedInputStream(Channels.newInputStream(channel), 65536);
+                // Every read checks `closed`, so leaving the page stops these walks over a large file early.
+                java.util.function.BooleanSupplier cancelled = () -> closed;
+                InputStream in = new BufferedInputStream(
+                        GifCancel.stream(Channels.newInputStream(channel), cancelled), 65536);
                 GifProbe.Result probe = GifProbe.check(in, size < 0 ? channel.size() : size);
+                if (closed) return;
                 if (!probe.eligible) throw new IOException("not playable: " + probe.reason);
-                GifDecoder decoder = GifDecoder.open(new ChannelSource(channel));
+                GifDecoder decoder = GifDecoder.open(GifCancel.source(new ChannelSource(channel), cancelled));
+                if (closed) return; // before the large allocations below
                 int w = decoder.width(), h = decoder.height();
                 long frameBytes = 8L * w * h;
                 compositor = new GifCompositor(decoder, Math.max(0, BUDGET_BYTES - frameBytes));
@@ -226,7 +231,10 @@ public final class GifPlayer implements SurfaceHolder.Callback {
                         + timeline.durationMs() + " ms, checkpoints for " + compositor.checkpointCount() + " frame(s)");
                 state.prepared(gen, timeline.durationMs(), w, h);
                 tick();
+            } catch (java.util.concurrent.CancellationException released) {
+                // The page released this session while it was opening; the posted close() frees what was taken.
             } catch (Throwable t) {
+                if (closed) return; // a released session's error is nobody's business
                 DiagLog.e(TAG, "Could not prepare the GIF", t);
                 GifHooks.recordFailure(t);
                 state.failed(gen, t);

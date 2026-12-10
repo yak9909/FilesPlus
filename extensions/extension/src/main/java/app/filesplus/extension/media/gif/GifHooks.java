@@ -32,22 +32,30 @@ public final class GifHooks {
         return ModSettings.getBool(ModSettings.PREVIEW_GIF_AS_VIDEO, ModSettings.DEFAULT_PREVIEW_GIF_AS_VIDEO);
     }
 
-    /** A video page showing this MIME type was routed here by {@link #shouldPlayAsVideo}. */
+    /**
+     * A video page showing this MIME type was routed here by {@link #shouldPlayAsVideo}. Both entry points go
+     * through here, so a half-applied patch ({@link #installed} is written last) routes nothing.
+     */
     public static boolean isGifPage(String mime) {
-        return "image/gif".equalsIgnoreCase(mime);
+        return installed() && "image/gif".equalsIgnoreCase(mime);
     }
 
     /**
      * Image branch of the preview page factory (main thread): true to open the video page instead. Reads at most
-     * the first 64 KiB; anything unreadable keeps the image page.
+     * the first 64 KiB, and only of files on this device ({@link GifUris}); anything else keeps the image page.
      */
     public static boolean shouldPlayAsVideo(String mime, String uri) {
         try {
             if (!isGifPage(mime) || uri == null || !enabled()) return false;
             Context context = ModKit.context();
             if (context == null) return false;
+            Uri parsed = Uri.parse(uri);
+            if (!GifUris.isLocal(parsed.getScheme(), parsed.getAuthority(), context.getPackageName())) {
+                rejected++;
+                return false;
+            }
             boolean ok;
-            try (ParcelFileDescriptor pfd = context.getContentResolver().openFileDescriptor(Uri.parse(uri), "r")) {
+            try (ParcelFileDescriptor pfd = context.getContentResolver().openFileDescriptor(parsed, "r")) {
                 if (pfd == null) return false;
                 long size = pfd.getStatSize();
                 InputStream in = new FileInputStream(pfd.getFileDescriptor());

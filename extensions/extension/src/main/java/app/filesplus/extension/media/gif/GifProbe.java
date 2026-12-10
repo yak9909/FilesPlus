@@ -24,12 +24,14 @@ public final class GifProbe {
     }
 
     /**
-     * Fast check for the main thread: at most the first 64 KiB. True when the size is within limits and a loop
-     * extension or a second image is found there; anything unreadable is false.
+     * Fast check for the main thread: at most the first 64 KiB. True when the size is within limits and a second
+     * image is found there, or when the window runs out after a loop extension (the worker's full check decides
+     * then). A file that ends after one image is a still image, loop extension or not; anything unreadable is
+     * false.
      */
     public static boolean quick(InputStream first64KiB, long fileSize) {
         if (fileSize <= 0 || fileSize > MAX_BYTES) return false;
-        final boolean[] animated = {false};
+        final boolean[] looped = {false};
         final int[] images = {0};
         try {
             GifParser.walk(new StreamIn(first64KiB, QUICK_BYTES), new GifParser.Listener() {
@@ -37,20 +39,20 @@ public final class GifProbe {
                     return GifParser.sizeOk(w, h);
                 }
                 @Override public boolean application(String id) {
-                    if ("NETSCAPE2.0".equals(id) || "ANIMEXTS1.0".equals(id)) animated[0] = true;
-                    return !animated[0];
+                    if ("NETSCAPE2.0".equals(id) || "ANIMEXTS1.0".equals(id)) looped[0] = true;
+                    return true;
                 }
                 @Override public boolean image(int x, int y, int w, int h, boolean interlace, int[] local,
                                                int disposal, int transparent, int delayMs, long dataPos) {
                     images[0]++;
-                    if (images[0] >= 2) animated[0] = true;
-                    return !animated[0];
+                    return images[0] < 2;
                 }
             }, false);
         } catch (Throwable t) {
-            return animated[0];
+            // The window ended inside a block: a second image or a loop extension in a longer file is enough here.
+            return images[0] >= 2 || (looped[0] && fileSize > QUICK_BYTES);
         }
-        return animated[0];
+        return images[0] >= 2;
     }
 
     /** Full eligibility check (all frame headers). Run off the main thread. */
@@ -87,6 +89,8 @@ public final class GifProbe {
             return new Result(false, "truncated", size[0], size[1], frames[0], duration[0]);
         } catch (IOException e) {
             return new Result(false, String.valueOf(e.getMessage()), size[0], size[1], frames[0], duration[0]);
+        } catch (java.util.concurrent.CancellationException cancelled) {
+            throw cancelled; // the player session was released: not a verdict on the file
         } catch (Throwable t) {
             return new Result(false, "unreadable: " + t, size[0], size[1], frames[0], duration[0]);
         }

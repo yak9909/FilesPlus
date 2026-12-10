@@ -149,7 +149,19 @@ val gifAsVideoPatch = bytecodePatch(
         check(factoryCode.subList(0, imageNew).none { (it as? OneRegisterInstruction)?.registerA == requestReg &&
             it.opcode != Opcode.IF_EQZ && it.opcode != Opcode.IF_NEZ }) { "GIF as video: request register reused" }
 
+        // Everything below is looked up and built before anything is changed (a failure here leaves the app as it
+        // was); the changes come last, and the installed() flag that both runtime entry points check comes after them.
+        check(listOf(holderReg, viewReg, callbackReg).all { it < 16 }) { "GIF as video: unsafe page registers" }
         val factoryOwner = mutableClassDefBy(factory.definingClass)
+        val factoryMethod = factoryOwner.methods.single { it.toString() == factory.toString() }
+        val pageOwner = mutableClassDefBy(page.definingClass)
+        val pageMethod = pageOwner.methods.single { it.toString() == page.toString() }
+        val installedMethod = mutableClassDefBy(HOOKS).methods.single {
+            it.name == "installed" && it.parameterTypes.isEmpty() && it.returnType == "Z"
+        }
+        val playerMethods = buildPlayer(exo, player)
+        val callbacks = buildCallbacks(callbackType)
+
         val route = factoryOwner.staticBridge("modKitGifRoute", listOf(requestField.definingClass, STRING), "Z", 1, """
             iget-object v0, p0, $requestField
             if-eqz v0, :no
@@ -165,15 +177,7 @@ val gifAsVideoPatch = bytecodePatch(
             const/4 v0, 0x0
             return v0
         """)
-        val factoryMethod = factoryOwner.methods.single { it.toString() == factory.toString() }
-        factoryMethod.addInstructionsWithLabels(imageNew, """
-            invoke-static {v$requestReg, v$mimeReg}, $route
-            move-result v$resultReg
-            if-nez v$resultReg, :gif
-        """.trimIndent(), ExternalLabel("gif", factoryMethod.implementation!!.instructions[videoStart]))
-
-        // 3. The player: after the page stores its native player, a GIF page stores the bridge instead.
-        val pageOwner = mutableClassDefBy(page.definingClass)
+        // The player: after the page stores its native player, a GIF page stores the bridge instead.
         val install = pageOwner.staticBridge("modKitGifPlayer",
             listOf(playerField.definingClass, VIDEO_VIEW, callbackType), "V", 2, """
             iget-object v0, p0, $holderRequest
@@ -194,23 +198,35 @@ val gifAsVideoPatch = bytecodePatch(
             invoke-static {v0}, $HOOKS->hookError($THROWABLE)V
             return-void
         """)
-        check(listOf(holderReg, viewReg, callbackReg).all { it < 16 }) { "GIF as video: unsafe page registers" }
-        val pageMethod = pageOwner.methods.single { it.toString() == page.toString() }
+
+        // 3. Changes, in an order where each step is harmless without the next: the bridge class (unused until the
+        // page stores it), the page's player install and the factory's route (both inert until installed()).
+        val bridge = mutableClassDefBy(BRIDGE)
+        for ((old, new) in callbacks) {
+            bridge.methods.remove(old)
+            bridge.methods.add(new)
+        }
+        bridge.interfaces.add(playerType)
+        bridge.methods.addAll(playerMethods)
+
+        pageOwner.methods.add(install)
         pageMethod.addInstructions(store + 1,
             "invoke-static {v$holderReg, v$viewReg, v$callbackReg}, $install")
 
-        // 4. The bridge class implements the app's player interface.
-        implementPlayer(exo, player, playerType)
-        fillCallbacks(callbackType)
+        factoryOwner.methods.add(route)
+        factoryMethod.addInstructionsWithLabels(imageNew, """
+            invoke-static {v$requestReg, v$mimeReg}, $route
+            move-result v$resultReg
+            if-nez v$resultReg, :gif
+        """.trimIndent(), ExternalLabel("gif", factoryMethod.implementation!!.instructions[videoStart]))
 
-        mutableClassDefBy(HOOKS).methods.single {
-            it.name == "installed" && it.parameterTypes.isEmpty() && it.returnType == "Z"
-        }.addInstructions(0, "const/4 v0, 0x1\nreturn v0")
+        installedMethod.addInstructions(0, "const/4 v0, 0x1\nreturn v0")
     }
 }
 
-private fun BytecodePatchContext.implementPlayer(exo: ClassDef, player: ClassDef, playerType: String) {
-    val bridge = mutableClassDefBy(BRIDGE)
+/** The bridge's implementations of the app's player interface (built, not yet added). */
+private fun BytecodePatchContext.buildPlayer(exo: ClassDef, player: ClassDef): List<MutableMethod> {
+    val bridge = classDefBy(BRIDGE)
     val roles = mutableMapOf<String, String>()
     for ((marker, role) in ROLES) {
         val m = exo.methods.single { it.string(marker) }
@@ -227,7 +243,7 @@ private fun BytecodePatchContext.implementPlayer(exo: ClassDef, player: ClassDef
     val nanos = timeClass.fields.single { !AccessFlags.STATIC.isSet(it.accessFlags) && it.type == "J" }
     check(timeClass.methods.any { it.name == "<init>" && it.parameterTypes.map { p -> p.toString() } == listOf("J") })
 
-    bridge.interfaces.add(playerType)
+    val built = mutableListOf<MutableMethod>()
     for (m in player.methods) {
         val types = m.parameterTypes.map { it.toString() }
         val role = roles.getValue(m.name + m.parameterTypes.joinToString(""))
@@ -261,12 +277,14 @@ private fun BytecodePatchContext.implementPlayer(exo: ClassDef, player: ClassDef
         check(bridge.methods.none { it.name == m.name && it.parameterTypes.map { p -> p.toString() } == types }) {
             "GIF as video: bridge already has ${m.name}"
         }
-        bridge.methods.add(method)
+        built.add(method)
         println("GIF as video fingerprint player $role: 1 match (${m.name})")
     }
+    return built
 }
 
-private fun BytecodePatchContext.fillCallbacks(callbackType: String) {
+/** The four callback stubs of the bridge and their replacements (built, not yet swapped). */
+private fun BytecodePatchContext.buildCallbacks(callbackType: String): List<Pair<Method, MutableMethod>> {
     val callback = classDefBy(callbackType)
     val methods = callback.methods.filter { !AccessFlags.STATIC.isSet(it.accessFlags) && it.name != "<init>" }
     val error = methods.single { it.string("Video playback error occurred.") }
@@ -279,15 +297,15 @@ private fun BytecodePatchContext.fillCallbacks(callbackType: String) {
         it.parameterTypes.map { p -> p.toString() } == listOf("I", "I") && it.returnType == "V" && it.name != "onMeasure"
     }
     val bridge = mutableClassDefBy(BRIDGE)
+    val pairs = mutableListOf<Pair<Method, MutableMethod>>()
     fun replace(name: String, types: List<String>, locals: Int, body: String) {
         val old = bridge.methods.single { it.name == name && it.parameterTypes.map { p -> p.toString() } == types }
-        bridge.methods.remove(old)
         val words = types.sumOf { if (it == "J" || it == "D") 2 else 1 }
         val method = MutableMethod(ImmutableMethod(BRIDGE, name,
             types.map { ImmutableMethodParameter(it, emptySet(), null) }, "V",
             AccessFlags.STATIC.value, emptySet(), emptySet(), MutableMethodImplementation(locals + words)))
         method.addInstructions(0, body.trimIndent())
-        bridge.methods.add(method)
+        pairs.add(old to method)
     }
     replace("ready", listOf(OBJECT, OBJECT, "J", "I", "I"), 1, """
         check-cast p0, $VIDEO_VIEW
@@ -314,9 +332,13 @@ private fun BytecodePatchContext.fillCallbacks(callbackType: String) {
         return-void
     """)
     println("GIF as video fingerprint page callbacks: 1 match ($callbackType)")
+    return pairs
 }
 
-/** A private static method with one catch-all handler: [body] runs inside it, [handler] gets the exception in v0. */
+/**
+ * A private static method with one catch-all handler: [body] runs inside it, [handler] gets the exception in v0.
+ * Built only; the caller adds it to the class.
+ */
 private fun MutableClass.staticBridge(
     name: String, types: List<String>, result: String, locals: Int, body: String, handler: String,
 ): MutableMethod {
@@ -331,7 +353,6 @@ private fun MutableClass.staticBridge(
     method.implementation!!.apply {
         addCatch(THROWABLE, newLabelForIndex(0), newLabelForIndex(catchAt), newLabelForIndex(catchAt))
     }
-    methods.add(method)
     return method
 }
 
