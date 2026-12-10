@@ -21,9 +21,9 @@ Click the button below, or manually add this repo url to Morphe Manager: https:/
 ## 🩹 Patches list
 
 <!-- PATCHES_START EXPANDED -->
-> **[v1.0.0-dev.37](https://github.com/yak9909/FilesPlus/releases/tag/v1.0.0-dev.37)**&nbsp;&nbsp;•&nbsp;&nbsp;`dev`&nbsp;&nbsp;•&nbsp;&nbsp;14 patches total
+> **[v1.0.0-dev.38](https://github.com/yak9909/FilesPlus/releases/tag/v1.0.0-dev.38)**&nbsp;&nbsp;•&nbsp;&nbsp;`dev`&nbsp;&nbsp;•&nbsp;&nbsp;15 patches total
 <details open>
-<summary>📦 Files by Google&nbsp;&nbsp;•&nbsp;&nbsp;14 patches</summary>
+<summary>📦 Files by Google&nbsp;&nbsp;•&nbsp;&nbsp;15 patches</summary>
 <br>
 
 **Package name:** `com.google.android.apps.nbu.files`
@@ -48,6 +48,7 @@ Click the button below, or manually add this repo url to Morphe Manager: https:/
 | [Show empty folder tabs](#show-empty-folder-tabs) | Remember category folders and optionally append tabs for known folders with no matching files. |  |
 | [Storage grid columns](#storage-grid-columns) | Choose folder and file columns separately in the storage browser's grid. |  |
 | [Switch view](#switch-view) | Switch between the app's storage and media browsers from the top overflow. |  |
+| [Video names in storage grid](#video-names-in-storage-grid) | Shows the file name on video tiles in the storage browser's grid, like audio and documents. |  |
 | [Video thumbnail cache](#video-thumbnail-cache) | Keep thumbnails for local videos across cache cleanups. |  |
 
 </details>
