@@ -7,6 +7,7 @@ import app.filesplus.patches.settings.settingsInjectionPatch
 import app.filesplus.patches.shared.Constants
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
@@ -41,6 +42,9 @@ private const val OBJECT = "Ljava/lang/Object;"
 private const val STRING = "Ljava/lang/String;"
 private const val THROWABLE = "Ljava/lang/Throwable;"
 private const val URI_PARSE = "Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;"
+private const val AUDIO_MANAGER = "Landroid/media/AudioManager;"
+private const val FOCUS_LISTENER = "Landroid/media/AudioManager\$OnAudioFocusChangeListener;"
+private const val REQUEST_FOCUS = "$AUDIO_MANAGER->requestAudioFocus(${FOCUS_LISTENER}II)I"
 
 /** The app's ExoPlayer adapter logs one of these in each player method; they name the interface methods. */
 private val ROLES = linkedMapOf(
@@ -162,6 +166,38 @@ val gifAsVideoPatch = bytecodePatch(
         val playerMethods = buildPlayer(exo, player)
         val callbacks = buildCallbacks(callbackType)
 
+        // The page's holder asks for transient audio focus when playback starts, which pauses the user's music.
+        // A GIF is silent: on a GIF page the request is answered "granted" without asking.
+        val holderOwner = mutableClassDefBy(playerField.definingClass)
+        val focusMethod = holderOwner.methods.filter { m -> m.code().any { it.ref().toString() == REQUEST_FOCUS } }
+            .let { check(it.size == 1) { "GIF as video: expected 1 audio focus request, got ${it.size}" }; it.single() }
+        val focusCode = focusMethod.code()
+        val focusAt = focusCode.indices.single { focusCode[it].ref().toString() == REQUEST_FOCUS }
+        check(focusCode[focusAt].opcode == Opcode.INVOKE_VIRTUAL) { "GIF as video: audio focus call changed" }
+        check(!AccessFlags.STATIC.isSet(focusMethod.accessFlags)) { "GIF as video: audio focus method is static" }
+        val focusArgs = focusCode[focusAt].arguments()
+        val focusThis = focusMethod.implementation!!.registerCount - 1 -
+            focusMethod.parameterTypes.sumOf { p -> if (p.toString() == "J" || p.toString() == "D") 2 else 1 }
+        check((focusArgs + focusThis).all { it < 16 } && focusArgs.size == 4) { "GIF as video: unsafe audio focus registers" }
+        println("GIF as video fingerprint audio focus: 1 match ($focusMethod)")
+        val focus = holderOwner.staticBridge("modKitGifAudioFocus",
+            listOf(AUDIO_MANAGER, FOCUS_LISTENER, "I", "I", playerField.definingClass), "I", 1, """
+            iget-object v0, p4, $playerField
+            instance-of v0, v0, $BRIDGE
+            if-eqz v0, :ask
+            const/4 v0, 0x1
+            return v0
+            :ask
+            invoke-virtual {p0, p1, p2, p3}, $REQUEST_FOCUS
+            move-result v0
+            return v0
+        """, """
+            invoke-static {v0}, $HOOKS->hookError($THROWABLE)V
+            invoke-virtual {p0, p1, p2, p3}, $REQUEST_FOCUS
+            move-result v0
+            return v0
+        """)
+
         val route = factoryOwner.staticBridge("modKitGifRoute", listOf(requestField.definingClass, STRING), "Z", 1, """
             iget-object v0, p0, $requestField
             if-eqz v0, :no
@@ -212,6 +248,11 @@ val gifAsVideoPatch = bytecodePatch(
         pageOwner.methods.add(install)
         pageMethod.addInstructions(store + 1,
             "invoke-static {v$holderReg, v$viewReg, v$callbackReg}, $install")
+
+        // Inert until a page stores the bridge.
+        holderOwner.methods.add(focus)
+        holderOwner.methods.single { it.toString() == focusMethod.toString() }.replaceInstruction(focusAt,
+            "invoke-static {${(focusArgs + focusThis).joinToString { "v$it" }}}, $focus")
 
         factoryOwner.methods.add(route)
         factoryMethod.addInstructionsWithLabels(imageNew, """

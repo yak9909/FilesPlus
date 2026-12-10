@@ -1,6 +1,10 @@
 package app.filesplus.extension.media.gif;
 
+import android.app.Activity;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.view.SurfaceView;
+import android.view.WindowManager;
 
 /**
  * The video page's player for a GIF. The patch makes this class implement the app's player interface (thin
@@ -83,6 +87,18 @@ public final class GifVideoBridge implements GifPlayerState.Host {
 
     @Override public void onState(int state) {
         try { state(callback, state); } catch (Throwable t) { GifHooks.hookError(t); }
+        // The page keeps the screen on while a video plays; a GIF loops forever, so let the screen time out.
+        try { allowScreenOff(); } catch (Throwable t) { GifHooks.hookError(t); }
+    }
+
+    private void allowScreenOff() {
+        Context context = view.getContext();
+        while (context instanceof ContextWrapper && !(context instanceof Activity)) {
+            context = ((ContextWrapper) context).getBaseContext();
+        }
+        if (context instanceof Activity) {
+            ((Activity) context).getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
     }
 
     @Override public void onError(Throwable error) {
