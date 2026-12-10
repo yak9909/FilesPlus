@@ -20,6 +20,8 @@ public final class ModSettings {
 
     public static final String PREVIEW_LONG_PRESS_SELECT = "preview.longPressSelect";
     public static final boolean DEFAULT_PREVIEW_LONG_PRESS_SELECT = true;
+    public static final String PREVIEW_GIF_AS_VIDEO = "preview.gifAsVideo";
+    public static final boolean DEFAULT_PREVIEW_GIF_AS_VIDEO = true;
 
     public static final String TABS_SHOW_EMPTY_FOLDERS = "tabs.showEmptyFolders";
     public static final String TABS_SHOW_HIDDEN = "tabs.showHidden";
