@@ -30,7 +30,7 @@ import app.filesplus.extension.browse.StorageGridColumns;
 import app.filesplus.extension.browse.ViewSwitch;
 import app.filesplus.extension.clip.PasteSelfTest;
 import app.filesplus.extension.clip.Clipboard;
-import app.filesplus.extension.clip.InterruptedPastes;
+import app.filesplus.extension.move.OperationJournal;
 import app.filesplus.extension.smb.*;
 import app.filesplus.extension.ui.OriginalScreens;
 import app.filesplus.extension.ui.ScreenArgs;
@@ -569,29 +569,7 @@ public final class SettingsPages {
         row(screen, tr("ボリューム間コピーの結果", "Last cross-volume copy"),
                 crossVolumeCopy == null ? tr("記録なし", "No copy yet") : crossVolumeCopy, null);
         Context app = activity.getApplicationContext();
-        List<Clipboard.Interrupted> interrupted = Clipboard.interrupted(app);
-        if (!interrupted.isEmpty()) {
-            row(screen, tr("貼り付けの中断記録", "Interrupted pastes"),
-                    InterruptedPastes.summary(interrupted, japanese), () -> {
-                        new Thread(() -> {
-                            String result;
-                            try { result = InterruptedPastes.report(Clipboard.interrupted(app), japanese); }
-                            catch (Throwable t) {
-                                hookError(t);
-                                result = tr("中断記録を取得できません。", "Interrupted paste records unavailable.");
-                            }
-                            String text = result;
-                            activity.runOnUiThread(() -> safely(() -> {
-                                if (activity.isFinishing() || activity.isDestroyed()) return;
-                                report(tr("貼り付けの中断記録", "Interrupted pastes"), text, true);
-                            }));
-                        }, "ModKit-interrupted-pastes").start();
-                    });
-            row(screen, tr("中断記録を消す", "Dismiss"), null, () -> {
-                Clipboard.dismissInterrupted(app);
-                activity.getWindow().getDecorView().post(activity::recreate);
-            });
-        }
+        operationDiagnostics(app);
         row(screen, tr("テキストで共有", "Share as text"), null, () ->
                 share(pageTitle(), deviceReport + "\n\n" + decoderReport + "\n\n" + logReport()
                         + (crash == null ? "" : "\n\nLast crash:\n"
@@ -617,6 +595,44 @@ public final class SettingsPages {
                 bridge.setSummary(codecs, text);
             }));
         }, "ModKit-diagnostics").start();
+    }
+
+    private void operationDiagnostics(Context app) {
+        String title = tr("操作の記録", "Operation log");
+        String unfinished = tr("未完了・要確認", "Unfinished operations");
+        row(screen, title, null, () -> readOperationDiagnostics(app, false, info -> copy(title, info.log)));
+        Object preference = preference(unfinished, tr("読み込み中…", "Loading…"));
+        bridge.setClick(preference, listener(bridge.clickType(), () -> readOperationDiagnostics(app, false, info -> {
+            bridge.setSummary(preference, info.summary);
+            ScrollView scroll = new ScrollView(activity);
+            TextView body = new TextView(activity);
+            body.setText(info.unfinished);
+            body.setTextIsSelectable(true);
+            scroll.addView(body);
+            Dialog dialog = bridge.dialog(activity, unfinished, scroll, tr("コピー", "Copy"),
+                    tr("もう一度回復する", "Recover again"));
+            dialog.show();
+            View copyDetails = dialog.findViewById(android.R.id.button1);
+            View recover = dialog.findViewById(android.R.id.button2);
+            if (copyDetails == null || recover == null) {
+                dialog.dismiss();
+                throw new IllegalStateException("Original report buttons missing");
+            }
+            copyDetails.setOnClickListener(v -> safely(() -> copy(unfinished, info.unfinished)));
+            recover.setOnClickListener(v -> safely(() -> {
+                dialog.dismiss();
+                readOperationDiagnostics(app, true, result -> bridge.setSummary(preference, result.summary));
+            }));
+        })));
+        bridge.addTo(screen, preference);
+        readOperationDiagnostics(app, false, info -> bridge.setSummary(preference, info.summary));
+    }
+
+    private void readOperationDiagnostics(Context app, boolean retry,
+                                          java.util.function.Consumer<OperationJournal.Info> action) {
+        OperationJournal.diagnostics(app, japanese, retry, info -> activity.runOnUiThread(() -> safely(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) action.accept(info);
+        })));
     }
 
     /** Runs the clipboard / paste rules self test off the UI thread and shows the PASS / FAIL lines in a dialog. */

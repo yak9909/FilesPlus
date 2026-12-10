@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.media.MediaScannerConnection;
 import android.os.Environment;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import app.filesplus.extension.browse.Category;
@@ -12,6 +13,9 @@ import app.filesplus.extension.browse.LocalFolders;
 import app.filesplus.extension.browse.Location;
 import app.filesplus.extension.clip.Clipboard.Mode;
 import app.filesplus.extension.move.MoveQueue;
+import app.filesplus.extension.move.OperationJournal;
+import app.filesplus.extension.ops.Journal;
+import app.filesplus.extension.ops.VerifiedCopy;
 import app.filesplus.extension.move.DestinationHistory;
 import app.filesplus.extension.foldertabs.TabMove;
 
@@ -218,11 +222,8 @@ public final class PasteSelfTest {
         PasteRules.Result ask = PasteRules.check(state(item(fileA)), PasteTarget.ofAllTab(Category.IMAGES, "ask", null, null, roots));
         r.check("OK (pick a folder first): setting ask", ask.ok && ask.needsPicker, String.valueOf(ask));
         File neverCreated = new File(dst, "intent-only.txt");
-        Clipboard.Interrupted intentOnly = new Clipboard.Interrupted(dst.getPath(), System.currentTimeMillis(),
-                Collections.singletonList(neverCreated.getPath()), false);
-        String intentReport = InterruptedPastes.report(Collections.singletonList(intentOnly), false);
-        r.check("interrupted: recorded name never created is gone and remains absent",
-                intentReport.contains("[gone]  " + neverCreated.getPath()) && !neverCreated.exists(), intentReport);
+        r.check("legacy recovery: recorded name never created stays absent",
+                !InterruptedPastes.mightBePlaceholder(neverCreated.getPath()) && !neverCreated.exists(), null);
         // Vanished items are not a reason: the paste skips and counts them.
         r.rule("OK: an item that no longer exists is not a rule failure",
                 PasteRules.check(state(item(new File(src, "ghost.txt"), 1, false)), folder(dst, roots)), null);
@@ -297,7 +298,7 @@ public final class PasteSelfTest {
             deviceRules(r, context, base);
             clipboardStore(r, context, base);
             interruptedPastes(r, context, base);
-            reservationListener(r, context, base);
+            journaledReservations(r, context, base);
             realPaste(r, context, base);
             realCopyPaste(r, context, base);
         } catch (Throwable t) {
@@ -486,110 +487,84 @@ public final class PasteSelfTest {
     private static void interruptedPastes(Report r, Context context, File base) throws Exception {
         File dst = mkdir(new File(base, "interrupted"));
         File placeholder = write(new File(dst, "reserved.txt"), "");
-        File emptyFolder = mkdir(new File(dst, "reserved-folder"));
-        List<String> names = Arrays.asList(placeholder.getPath(), emptyFolder.getPath());
-        Clipboard.injectDeadPasteForTest(context, dst.getPath(), names);
-        List<Clipboard.Interrupted> records = Clipboard.interrupted(context);
-        r.check("interrupted: dead process keeps reserved names", records.size() == 1
-                && records.get(0).reserved.equals(names) && !records.get(0).toasted, null);
-        long token = Clipboard.beginPaste(context, dst.getPath());
-        r.check("interrupted: new paste does not overwrite old record",
-                Clipboard.interrupted(context).size() == 1, null);
-        Clipboard.reserve(context, token, placeholder.getPath());
-        Clipboard.unreserve(context, token, placeholder.getPath());
-        Clipboard.endPaste(context, token);
-        Clipboard.markInterruptedToasted(context);
-        records = Clipboard.interrupted(context);
-        r.check("interrupted: toast flag persists without removing record", records.size() == 1
-                && records.get(0).toasted && records.get(0).reserved.equals(names), null);
-        String report = InterruptedPastes.report(records, false);
-        r.check("interrupted: report marks zero-byte placeholder", report.contains(
-                "[0 bytes: maybe left over]  " + placeholder.getPath()), report);
-        Clipboard.dismissInterrupted(context);
-        r.check("interrupted: dismiss removes records only", Clipboard.interrupted(context).isEmpty()
-                && placeholder.exists() && emptyFolder.isDirectory(), null);
-
         File part = write(new File(dst, ".filesplus-0123456789abcdef0123456789abcdef-0.part"), "partial");
-        File unrecorded = write(new File(dst, ".filesplus-0123456789abcdef0123456789abcdef-1.part"), "unrelated");
-        File missing = new File(dst, "missing");
-        long pending = Clipboard.beginPaste(context, dst.getPath());
-        long removedFolder = Clipboard.beginPaste(context, missing.getPath());
-        boolean recorded = Clipboard.recordPart(context, pending, part.getPath())
-                && Clipboard.recordPart(context, removedFolder, new File(missing, part.getName()).getPath());
-        Clipboard.endPaste(context, pending);
-        Clipboard.endPaste(context, removedFolder);
-        records = Clipboard.interrupted(context);
-        r.check("interrupted: completed pastes retain parts without another toast", recorded
-                && records.size() == 2 && records.stream().allMatch(record -> record.toasted && record.parts.size() == 1),
-                null);
+        File partFolder = mkdir(new File(dst, ".filesplus-0123456789abcdef0123456789abcdef-1.part"));
+        write(new File(partFolder, "child.txt"), "partial");
+        File unrecorded = write(new File(dst, ".filesplus-0123456789abcdef0123456789abcdef-2.part"), "unrelated");
+        SharedPreferences store = context.getSharedPreferences("filesplus_clipboard_selftest", Context.MODE_PRIVATE);
+        JSONObject running = new JSONObject().put("dest", dst.getPath())
+                .put("reserved", new JSONArray().put(placeholder.getPath()))
+                .put("parts", new JSONArray().put(part.getPath()));
+        JSONObject interrupted = new JSONObject().put("dest", dst.getPath())
+                .put("partFolders", new JSONArray().put(partFolder.getPath()));
+        store.edit().putString("paste", new JSONObject().put("dead-test:1", running).toString())
+                .putString("interrupted", new JSONArray().put(interrupted).toString()).commit();
+        AtomicReference<Clipboard.Legacy> left = new AtomicReference<>();
+        AtomicReference<Clipboard.Legacy> again = new AtomicReference<>();
         CountDownLatch recovered = new CountDownLatch(1);
         TabMove.fileExecutor().execute(() -> {
             try {
-                Clipboard.recoverInterrupted(context);
+                left.set(Clipboard.migrateInterrupted(context));
+                again.set(Clipboard.migrateInterrupted(context));
             } finally {
                 recovered.countDown();
             }
         });
         awaitCompletion(recovered);
-        records = Clipboard.interrupted(context);
-        r.check("interrupted: cleans recorded part and drops parts under the missing mounted folder",
-                records.size() == 2 && records.stream().allMatch(record -> record.parts.isEmpty())
-                        && !part.exists() && unrecorded.isFile() && placeholder.isFile() && emptyFolder.isDirectory(), null);
-        Clipboard.dismissInterrupted(context);
+        r.check("legacy recovery cleans recorded temporary entries",
+                !part.exists() && !partFolder.exists() && unrecorded.isFile(), null);
+        List<String> expected = Collections.singletonList(placeholder.getPath());
+        r.check("legacy recovery keeps only the remaining reservation and reports it once",
+                placeholder.isFile() && left.get() != null && expected.equals(left.get().remaining)
+                        && left.get().unreported == 1 && again.get() != null
+                        && expected.equals(again.get().remaining) && again.get().unreported == 0
+                        && !store.contains("paste") && store.contains("interrupted"), null);
+        placeholder.delete();
+        CountDownLatch dropped = new CountDownLatch(1);
+        AtomicReference<Clipboard.Legacy> last = new AtomicReference<>();
+        TabMove.fileExecutor().execute(() -> {
+            try {
+                last.set(Clipboard.migrateInterrupted(context));
+            } finally {
+                dropped.countDown();
+            }
+        });
+        awaitCompletion(dropped);
+        r.check("legacy record is dropped once nothing remains",
+                last.get() != null && last.get().remaining.isEmpty() && !store.contains("interrupted"), null);
     }
 
-    private static void reservationListener(Report r, Context context, File base) throws Exception {
+    private static void journaledReservations(Report r, Context context, File base) throws Exception {
         File src = mkdir(new File(base, "listener/src"));
         File dst = mkdir(new File(base, "listener/dst"));
         File file = write(new File(src, "a.txt"), "listener");
         File clash = write(new File(src, "b.txt"), "new");
         File existing = write(new File(dst, "b.txt"), "old");
-        File failed = write(new File(src, "c.txt"), "keep");
-        File missing = new File(base, "listener/missing/dst");
         CountDownLatch done = new CountDownLatch(1);
-        List<String> events = new ArrayList<>();
         AtomicReference<Throwable> error = new AtomicReference<>();
         TabMove.fileExecutor().execute(() -> {
-            long token = Clipboard.beginPaste(context, dst.getPath());
+            Journal.Job record = null;
             try {
-                TabMove.ReservationListener listener = new TabMove.ReservationListener() {
-                    @Override public void reserved(File target) {
-                        Clipboard.reserve(context, token, target.getPath());
-                        String stored = context.getSharedPreferences("filesplus_clipboard_selftest",
-                                Context.MODE_PRIVATE).getString("paste", "");
-                        // Check after the synchronous journal commit, while no placeholder should exist yet.
-                        events.add("reserved:" + target.getName() + ":" + target.exists() + ":"
-                                + stored.contains(JSONObject.quote(target.getPath())));
-                    }
-                    @Override public void done(File target) {
-                        Clipboard.unreserve(context, token, target.getPath());
-                        events.add("done:" + target.getName() + ":" + read(target));
-                    }
-                };
-                TabMove.move(context, Collections.singletonList(file.getPath()), dst, listener);
-                r.check("reservation listener: persisted before placeholder, then done after rename",
-                        events.equals(Arrays.asList("reserved:a.txt:false:true", "done:a.txt:listener"))
-                        && !file.exists(), events.toString());
-                events.clear();
-                TabMove.move(context, Collections.singletonList(clash.getPath()), dst, listener);
-                r.check("reservation listener: taken name done before recording next candidate",
-                        events.equals(Arrays.asList("reserved:b.txt:true:true", "done:b.txt:old",
-                        "reserved:b (1).txt:false:true", "done:b (1).txt:new"))
-                        && !clash.exists() && "old".equals(read(existing)), events.toString());
-                events.clear();
-                TabMove.Result result = TabMove.move(context, Collections.singletonList(failed.getPath()), missing, listener);
-                r.check("reservation listener: reservation exception still calls done",
-                        events.equals(Arrays.asList("reserved:c.txt:false:true", "done:c.txt:null"))
-                        && result.failed == 1 && "keep".equals(read(failed)), events.toString());
+                List<String> paths = Arrays.asList(file.getPath(), clash.getPath());
+                record = OperationJournal.begin(context, dst, paths, false, PasteRules.MAX_ITEMS + 1);
+                r.check("move journal records plan before destination entries exist",
+                        record.items.stream().allMatch(item -> item.phase == Journal.Phase.PLANNED)
+                                && !new File(dst, "a.txt").exists() && !new File(dst, "b (1).txt").exists(), null);
+                TabMove.Result result = TabMove.transfer(context, paths, record,
+                        new VerifiedCopy.Job(), null);
+                r.check("move journal records done and preserves a taken name",
+                        result.moved == 2 && record.finished() && "old".equals(read(existing))
+                                && "listener".equals(read(new File(dst, "a.txt")))
+                                && "new".equals(read(new File(dst, "b (1).txt"))), null);
             } catch (Throwable t) {
                 error.set(t);
             } finally {
-                Clipboard.endPaste(context, token);
+                TabMove.closeJournal(record);
                 done.countDown();
             }
         });
         awaitCompletion(done);
-        r.check("reservation listener: completed without exception", error.get() == null, String.valueOf(error.get()));
+        r.check("journaled reservations complete without exception", error.get() == null, String.valueOf(error.get()));
     }
 
     private static MoveQueue.PasteResult pasteAndWait(Context context, Clipboard.State state, File dest, boolean create)

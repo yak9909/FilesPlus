@@ -6,7 +6,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -33,6 +35,15 @@ public final class VerifiedCopy {
         void reserved(String path);
         void reservationDone(String path);
         void log(String message, Throwable error);
+
+        default String opId() { return newOpId(); }
+        default int partNumber(int attempt) { return attempt; }
+        default void partCreated(Fs.Stat stat) {}
+        default void copied(Map<String, String> hashes) {}
+        default void verified() throws IOException {}
+        default void reservationCreated(Fs.Stat stat) {}
+        default void reservationSettled(String path) throws IOException {}
+        default void published(String path) {}
     }
 
     /** Shared by all items of one job, including items deferred while a preview is playing. */
@@ -109,7 +120,7 @@ public final class VerifiedCopy {
 
     public static Result copy(Fs srcFs, String source, Fs dstFs, String folder, String name,
                               boolean removable, Job job, Cancellation cancellation, Observer observer, long maxBytes) {
-        String opId = newOpId();
+        String opId = observer.opId();
         Fs.Stat initial = null;
         Reason reason = Reason.IO;
         if (job.stopped()) {
@@ -142,7 +153,7 @@ public final class VerifiedCopy {
     private static String once(Fs srcFs, String source, Fs dstFs, String folder, String name,
                                boolean removable, Fs.Stat initial, String opId, int attempt,
                                Cancellation cancellation, Observer observer) throws IOException {
-        String part = dstFs.child(folder, partName(opId, attempt));
+        String part = dstFs.child(folder, partName(opId, observer.partNumber(attempt)));
         Part ownership = new Part();
         boolean committed = false;
         try {
@@ -150,9 +161,9 @@ public final class VerifiedCopy {
             Fs.Stat written = writeVerified(srcFs, source, initial, dstFs, part, new byte[CHUNK],
                     ownership, cancellation, observer);
 
+            observer.verified();
             String target = publish(dstFs, folder, name, removable, part, written, cancellation, observer);
             committed = true;
-            syncDirectory(dstFs, folder, observer);
             setMtime(dstFs, target, initial, observer);
             return target;
         } finally {
@@ -167,6 +178,7 @@ public final class VerifiedCopy {
         boolean recorded;
         boolean created;
         Fs.Stat owned;
+        String hash;
     }
 
     /** A staged file can use its exact name when its enclosing directory is the unpublished part. */
@@ -190,6 +202,7 @@ public final class VerifiedCopy {
             try (Fs.Writer out = dstFs.createExclusive(part)) {
                 ownership.created = true;
                 ownership.owned = out.stat();
+                if (recorder != null) recorder.partCreated(ownership.owned);
                 bytes = stream(in, out, original, buffer, cancellation);
                 out.sync();
             }
@@ -197,13 +210,16 @@ public final class VerifiedCopy {
         if (!initial.unchanged(srcFs.lstat(source))) throw new Failed(Reason.SOURCE_CHANGED, "Source changed: " + source);
         Fs.Stat written = dstFs.lstat(part);
         if (!ownership.owned.sameFile(written)) throw new Failed(Reason.IO);
+        byte[] digest = original.digest();
+        ownership.hash = hex(digest);
+        if (recorder != null) recorder.copied(Collections.singletonMap("", ownership.hash));
         MessageDigest readback = sha256();
         long verifiedBytes;
         try (InputStream in = dstFs.openRead(part, written, false)) {
             verifiedBytes = stream(in, null, readback, buffer, cancellation);
         }
         if (bytes != initial.size || verifiedBytes != bytes) throw new Failed(Reason.SIZE_MISMATCH);
-        if (!MessageDigest.isEqual(original.digest(), readback.digest())) throw new Failed(Reason.HASH_MISMATCH);
+        if (!MessageDigest.isEqual(digest, readback.digest())) throw new Failed(Reason.HASH_MISMATCH);
         return written;
     }
 
@@ -216,8 +232,9 @@ public final class VerifiedCopy {
         if (free < HEADROOM || bytes > free - HEADROOM) throw new Failed(Reason.NO_SPACE);
     }
 
-    static Reason reason(IOException error) {
+    public static Reason reason(IOException error) {
         if (error instanceof Failed) return ((Failed) error).reason;
+        if (error instanceof Fs.SourceChanged) return Reason.SOURCE_CHANGED;
         if (error instanceof Fs.NoSpace) return Reason.NO_SPACE;
         return Reason.IO;
     }
@@ -240,7 +257,7 @@ public final class VerifiedCopy {
         }
     }
 
-    private static long stream(InputStream input, Fs.Writer output, MessageDigest digest, byte[] buffer,
+    static long stream(InputStream input, Fs.Writer output, MessageDigest digest, byte[] buffer,
                                Cancellation cancellation) throws IOException {
         long bytes = 0;
         while (true) {
@@ -258,12 +275,22 @@ public final class VerifiedCopy {
         if (cancellation.cancelled()) throw new Failed(Reason.CANCELLED);
     }
 
-    private static MessageDigest sha256() {
+    static MessageDigest sha256() {
         try {
             return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }
+    }
+
+    static String hex(byte[] bytes) {
+        char[] digits = "0123456789abcdef".toCharArray();
+        char[] result = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            result[i * 2] = digits[(bytes[i] & 0xff) >>> 4];
+            result[i * 2 + 1] = digits[bytes[i] & 0xf];
+        }
+        return new String(result);
     }
 
     static Set<String> names(Fs fs, String folder) throws IOException {
@@ -295,12 +322,16 @@ public final class VerifiedCopy {
             observer.reserved(target);
             Fs.Stat reservation = null;
             boolean renamed = false;
+            boolean settled = false;
             try {
                 try (Fs.Writer placeholder = fs.createExclusive(target)) {
                     reservation = placeholder.stat();
                 } catch (FileAlreadyExistsException e) {
+                    settled = true;
                     continue;
                 }
+                observer.reservationCreated(reservation);
+                settled = true;
                 checkCancelled(cancellation);
                 if (hasCaseClash(fs, folder, candidate)) continue;
                 if (!verified.sameFileAndSize(fs.lstat(part))) throw new Failed(Reason.IO);
@@ -311,9 +342,12 @@ public final class VerifiedCopy {
                 }
                 fs.rename(part, target);
                 renamed = true;
+                syncDirectory(fs, folder, observer);
+                observer.published(target);
                 return target;
             } finally {
                 if (reservation != null && !renamed) releaseReservation(fs, target, reservation, observer);
+                if (settled && !renamed) observer.reservationSettled(target);
                 observer.reservationDone(target);
             }
         }

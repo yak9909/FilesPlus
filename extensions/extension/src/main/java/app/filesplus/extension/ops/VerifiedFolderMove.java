@@ -180,7 +180,7 @@ public final class VerifiedFolderMove {
                                    boolean removable, Job job, Cancellation cancellation, Observer observer,
                                    Trash trash, PasteBudget budget) {
         if (job.stopped()) return new Result(null, 0, Collections.emptyList(), Reason.HASH_MISMATCH, false);
-        String opId = VerifiedCopy.newOpId();
+        String opId = observer.opId();
         Manifest manifest = budget == null ? new Manifest(MAX_ENTRIES, Long.MAX_VALUE)
                 : new Manifest(budget.maxEntries + 1, budget.maxBytes);
         try {
@@ -282,7 +282,7 @@ public final class VerifiedFolderMove {
         try {
             String folder = directory.path();
             VerifiedCopy.checkAvailableName(dstFs, folder, name, true, removable);
-            String tempName = VerifiedCopy.partName(opId, 0);
+            String tempName = VerifiedCopy.partName(opId, observer.partNumber(0));
             String path = dstFs.child(destination, tempName);
             String part = dstFs.child(folder, tempName);
             if (dstFs.lstat(part) != null) throw new FileAlreadyExistsException(path);
@@ -296,14 +296,18 @@ public final class VerifiedFolderMove {
                     exists = false;
                     throw e;
                 }
+                observer.partCreated(tree.created);
                 copyDirectory(srcFs, source, dstFs, part, tree, parent.device, new byte[VerifiedCopy.CHUNK],
                         cancellation, observer);
+                Map<String, String> hashes = new LinkedHashMap<>();
+                collectHashes(tree, hashes);
+                observer.copied(hashes);
                 if (beforePublish != null) beforePublish.check();
                 verifyStaging(dstFs, part, tree, cancellation);
+                observer.verified();
                 String targetName = publish(dstFs, folder, destination, parent, name, removable, part, tree.created,
                         cancellation, observer);
                 committed = true;
-                VerifiedCopy.syncDirectory(dstFs, folder, observer);
                 return dstFs.child(destination, targetName);
             } finally {
                 if (committed || !exists || ((tree.created == null || tree.created.device == parent.device)
@@ -366,6 +370,11 @@ public final class VerifiedFolderMove {
         }
     }
 
+    private static void collectHashes(Entry entry, Map<String, String> hashes) {
+        if (entry.file != null) hashes.put(entry.relative, entry.file.hash);
+        for (Entry child : entry.children) collectHashes(child, hashes);
+    }
+
     private static void verifyStaging(Fs fs, String path, Entry entry, Cancellation cancellation) throws IOException {
         VerifiedCopy.checkCancelled(cancellation);
         if (entry.file != null) {
@@ -398,12 +407,17 @@ public final class VerifiedFolderMove {
             observer.reserved(recorded);
             Fs.Stat reservation = null;
             boolean release = true;
+            boolean settled = false;
+            boolean renamed = false;
             try {
                 try {
                     reservation = fs.mkdir(target);
                 } catch (FileAlreadyExistsException e) {
+                    settled = true;
                     continue;
                 }
+                observer.reservationCreated(reservation);
+                settled = true;
                 if (VerifiedCopy.hasCaseClash(fs, folder, candidate)) continue;
                 if (!parent.sameFile(fs.lstat(destination))) throw new Failed(Reason.IO, "Destination folder changed");
                 if (!staged.sameFile(fs.lstat(part))) throw new Failed(Reason.IO, "Temporary folder changed");
@@ -415,6 +429,9 @@ public final class VerifiedFolderMove {
                 try {
                     fs.rename(part, target);
                     release = false;
+                    renamed = true;
+                    VerifiedCopy.syncDirectory(fs, folder, observer);
+                    observer.published(recorded);
                     return candidate;
                 } catch (DirectoryNotEmptyException | FileAlreadyExistsException e) {
                     if (untouched(fs, target, reservation)) {
@@ -427,6 +444,7 @@ public final class VerifiedFolderMove {
                 }
             } finally {
                 if (release && reservation != null) releaseReservation(fs, target, reservation, observer);
+                if (settled && !renamed) observer.reservationSettled(recorded);
                 observer.reservationDone(recorded);
             }
         }
