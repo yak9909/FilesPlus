@@ -1,0 +1,123 @@
+package app.filesplus.extension.media.gif;
+
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+
+/** Decides whether a GIF plays as video. Reads only block headers, never pixels. */
+public final class GifProbe {
+    private GifProbe() {}
+
+    public static final long MAX_BYTES = 100L * 1024 * 1024;
+    static final int QUICK_BYTES = 64 * 1024;
+
+    public static final class Result {
+        public final boolean eligible;
+        public final String reason;
+        public final int width, height, frames;
+        public final long durationMs;
+
+        Result(boolean eligible, String reason, int width, int height, int frames, long durationMs) {
+            this.eligible = eligible; this.reason = reason;
+            this.width = width; this.height = height; this.frames = frames; this.durationMs = durationMs;
+        }
+    }
+
+    /**
+     * Fast check for the main thread: at most the first 64 KiB. True when the size is within limits and a loop
+     * extension or a second image is found there; anything unreadable is false.
+     */
+    public static boolean quick(InputStream first64KiB, long fileSize) {
+        if (fileSize <= 0 || fileSize > MAX_BYTES) return false;
+        final boolean[] animated = {false};
+        final int[] images = {0};
+        try {
+            GifParser.walk(new StreamIn(first64KiB, QUICK_BYTES), new GifParser.Listener() {
+                @Override public boolean screen(int w, int h, int[] palette) {
+                    return w > 0 && h > 0 && w <= GifParser.MAX_SIDE && h <= GifParser.MAX_SIDE;
+                }
+                @Override public boolean application(String id) {
+                    if ("NETSCAPE2.0".equals(id) || "ANIMEXTS1.0".equals(id)) animated[0] = true;
+                    return !animated[0];
+                }
+                @Override public boolean image(int x, int y, int w, int h, boolean interlace, int[] local,
+                                               int disposal, int transparent, int delayMs, long dataPos) {
+                    images[0]++;
+                    if (images[0] >= 2) animated[0] = true;
+                    return !animated[0];
+                }
+            }, false);
+        } catch (Throwable t) {
+            return animated[0];
+        }
+        return animated[0];
+    }
+
+    /** Full eligibility check (all frame headers). Run off the main thread. */
+    public static Result check(InputStream in, long fileSize) {
+        if (fileSize > MAX_BYTES) return new Result(false, "larger than 100 MB", 0, 0, 0, 0);
+        final int[] size = {0, 0};
+        final int[] frames = {0};
+        final long[] duration = {0};
+        final String[] reject = {null};
+        try {
+            GifParser.walk(new StreamIn(in, Long.MAX_VALUE), new GifParser.Listener() {
+                @Override public boolean screen(int w, int h, int[] palette) {
+                    size[0] = w;
+                    size[1] = h;
+                    if (w <= 0 || h <= 0 || w > GifParser.MAX_SIDE || h > GifParser.MAX_SIDE) {
+                        reject[0] = "size " + w + "x" + h + " over 4096";
+                        return false;
+                    }
+                    return true;
+                }
+                @Override public boolean application(String id) { return true; }
+                @Override public boolean image(int x, int y, int w, int h, boolean interlace, int[] local,
+                                               int disposal, int transparent, int delayMs, long dataPos) {
+                    frames[0]++;
+                    duration[0] += delayMs;
+                    if (frames[0] > GifParser.MAX_FRAMES) {
+                        reject[0] = "more than " + GifParser.MAX_FRAMES + " frames";
+                        return false;
+                    }
+                    return true;
+                }
+            }, false);
+        } catch (EOFException e) {
+            return new Result(false, "truncated", size[0], size[1], frames[0], duration[0]);
+        } catch (IOException e) {
+            return new Result(false, String.valueOf(e.getMessage()), size[0], size[1], frames[0], duration[0]);
+        } catch (Throwable t) {
+            return new Result(false, "unreadable: " + t, size[0], size[1], frames[0], duration[0]);
+        }
+        if (reject[0] != null) return new Result(false, reject[0], size[0], size[1], frames[0], duration[0]);
+        if (frames[0] < 2) return new Result(false, "single frame", size[0], size[1], frames[0], duration[0]);
+        return new Result(true, "ok", size[0], size[1], frames[0], duration[0]);
+    }
+
+    /** Sequential reader with a byte limit; past the limit it reports the end. */
+    static final class StreamIn implements GifParser.In {
+        private final InputStream in;
+        private final long limit;
+        private long pos;
+
+        StreamIn(InputStream in, long limit) {
+            this.in = in;
+            this.limit = limit;
+        }
+
+        @Override public int u8() throws IOException {
+            if (pos >= limit) throw new EOFException();
+            int b = in.read();
+            if (b < 0) throw new EOFException();
+            pos++;
+            return b;
+        }
+
+        @Override public long position() { return pos; }
+
+        @Override public void skip(int n) throws IOException {
+            for (int i = 0; i < n; i++) u8();
+        }
+    }
+}
