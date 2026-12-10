@@ -17,6 +17,8 @@ public final class GifTimeline {
 
     public long durationMs() { return duration; }
 
+    public int frameCount() { return starts.length; }
+
     public long startOf(int frame) { return starts[frame]; }
 
     public int frameAt(long timeMs) {

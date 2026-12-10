@@ -42,7 +42,7 @@ public final class GifDecoder {
         GifDecoder d = new GifDecoder(source);
         GifParser.walk(new SourceIn(source, 0), new GifParser.Listener() {
             @Override public boolean screen(int w, int h, int[] palette) throws IOException {
-                if (w <= 0 || h <= 0 || w > GifParser.MAX_SIDE || h > GifParser.MAX_SIDE) {
+                if (!GifParser.sizeOk(w, h)) {
                     throw new IOException("unsupported size " + w + "x" + h);
                 }
                 d.width = w;

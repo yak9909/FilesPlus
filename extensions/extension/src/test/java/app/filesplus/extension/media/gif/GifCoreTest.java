@@ -33,6 +33,10 @@ public final class GifCoreTest {
         run("quickLimits", GifCoreTest::quickLimits);
         run("truncatedFile", GifCoreTest::truncatedFile);
         run("badLzwCode", GifCoreTest::badLzwCode);
+        run("frameTooLarge", GifCoreTest::frameTooLarge);
+        run("areaLimit", GifCoreTest::areaLimit);
+        run("probeReadsInBlocks", GifCoreTest::probeReadsInBlocks);
+        run("interruptedRender", GifCoreTest::interruptedRender);
         if (failures.isEmpty()) {
             System.out.println("GIF core: ALL PASS (" + checks + " checks)");
         } else {
@@ -256,6 +260,7 @@ public final class GifCoreTest {
     private static void timeline() {
         GifTimeline t = new GifTimeline(new int[]{100, 20, 100});
         check("timeline: duration", t.durationMs() == 220);
+        check("timeline: frame count", t.frameCount() == 3);
         check("timeline: start of 2", t.startOf(2) == 120);
         check("timeline: 0 ms", t.frameAt(0) == 0);
         check("timeline: 99 ms", t.frameAt(99) == 0);
@@ -391,8 +396,8 @@ public final class GifCoreTest {
         check("probeLimits: 4097 px wide is not eligible", !probe(wide, wide.length).eligible);
         byte[] tall = gif(1, 4097, pal, true, frames(2, 1, 1));
         check("probeLimits: 4097 px tall is not eligible", !probe(tall, tall.length).eligible);
-        byte[] max = gif(4096, 4096, pal, true, frames(2, 1, 1));
-        check("probeLimits: 4096 px is eligible", probe(max, max.length).eligible);
+        byte[] max = gif(4096, 1, pal, true, frames(2, 1, 1));
+        check("probeLimits: 4096 px wide is eligible", probe(max, max.length).eligible);
         byte[] many = gif(1, 1, pal, true, frames(5001, 1, 1));
         check("probeLimits: 5001 frames is not eligible", !probe(many, many.length).eligible);
         byte[] limit = gif(1, 1, pal, true, frames(5000, 1, 1));
@@ -451,6 +456,66 @@ public final class GifCoreTest {
             threw = true;
         }
         check("badLzwCode: decoding throws IOException", threw);
+    }
+
+    /** A frame larger than 4096 on a side is refused even on a small screen (no huge index buffer). */
+    private static void frameTooLarge() throws Exception {
+        List<Frame> list = new ArrayList<>();
+        Frame big = new Frame(0, 0, 1, 1);
+        big.w = 4097; // declared width only; the data is tiny
+        big.idx = new byte[0];
+        list.add(big);
+        list.add(new Frame(0, 0, 1, 1));
+        byte[] bytes = gif(4, 4, new int[]{K, W}, true, list);
+        check("frameTooLarge: probe rejects", !probe(bytes, bytes.length).eligible);
+        boolean threw = false;
+        try {
+            open(bytes);
+        } catch (IOException expected) {
+            threw = true;
+        }
+        check("frameTooLarge: decoder open throws IOException", threw);
+    }
+
+    /** The memory budget holds only up to 2.5 M pixels per canvas. */
+    private static void areaLimit() throws Exception {
+        int[] pal = {K, W};
+        byte[] big = gif(1600, 1600, pal, true, frames(2, 1, 1));
+        check("areaLimit: 1600x1600 is not eligible", !probe(big, big.length).eligible);
+        check("areaLimit: quick says no for 1600x1600", !quick(big, big.length));
+        byte[] ok = gif(1500, 1500, pal, true, frames(2, 1, 1));
+        check("areaLimit: 1500x1500 is eligible", probe(ok, ok.length).eligible);
+    }
+
+    private static void probeReadsInBlocks() throws Exception {
+        byte[] bytes = gif(64, 64, new int[]{R, G, B, W}, true, bigFrames(60));
+        int[] singleReads = {0};
+        InputStream counting = new ByteArrayInputStream(bytes) {
+            @Override public synchronized int read() { singleReads[0]++; return super.read(); }
+        };
+        check("probeReadsInBlocks: eligible", GifProbe.check(counting, bytes.length).eligible);
+        check("probeReadsInBlocks: no byte-by-byte reads (" + singleReads[0] + ")", singleReads[0] == 0);
+    }
+
+    private static void interruptedRender() throws Exception {
+        byte[] bytes = gif(16, 12, new int[]{R, G, B, W}, true, disposalFrames(40));
+        GifDecoder d = open(bytes);
+        int px = 16 * 12;
+        GifCompositor reference = new GifCompositor(d, Long.MAX_VALUE / 4);
+        int[] expected = new int[px];
+        reference.render(39, expected);
+        GifCompositor c = new GifCompositor(d, 4L * px * 6);
+        c.interrupt();
+        boolean cancelled = false;
+        try {
+            c.render(39, new int[px]);
+        } catch (java.util.concurrent.CancellationException e) {
+            cancelled = true;
+        }
+        check("interruptedRender: an interrupted render stops", cancelled);
+        int[] out = new int[px];
+        c.render(39, out);
+        check("interruptedRender: the next render is still correct", Arrays.equals(out, expected));
     }
 
     private static int indexOfImage(byte[] b, int from) {

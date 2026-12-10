@@ -2,6 +2,7 @@ package app.filesplus.extension.media.gif;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.concurrent.CancellationException;
 
 /**
  * Composes GIF frames (disposal 0-3, transparency, partial frames) on an ARGB canvas. Alpha is kept; the caller
@@ -21,6 +22,7 @@ public final class GifCompositor {
     private final byte[] indices;
     /** The frame drawn last on {@link #state}, or -1. */
     private int current = -1;
+    private volatile boolean interrupted;
 
     public GifCompositor(GifDecoder decoder, long budgetBytes) {
         this.decoder = decoder;
@@ -50,22 +52,30 @@ public final class GifCompositor {
         if (frame != current) {
             int start = (frame / interval) * interval;
             while (start > 0 && bases[start / interval] == null) start -= interval;
-            if (current >= start && current < frame) {
-                for (int j = current + 1; j <= frame; j++) {
-                    dispose(j - 1);
-                    draw(j);
-                }
-            } else {
+            if (!(current >= start && current < frame)) {
+                current = -1;
                 if (start == 0) Arrays.fill(state, 0); else System.arraycopy(bases[start / interval], 0, state, 0, state.length);
-                saved = null;
                 draw(start);
-                for (int j = start + 1; j <= frame; j++) {
-                    dispose(j - 1);
-                    draw(j);
-                }
+            }
+            for (int j = current + 1; j <= frame; j++) {
+                checkInterrupt();
+                dispose(j - 1);
+                draw(j);
             }
         }
         System.arraycopy(state, 0, out, 0, state.length);
+    }
+
+    /** Makes a running (or the next) {@link #render} stop between frames with a CancellationException. */
+    public void interrupt() {
+        interrupted = true;
+    }
+
+    private void checkInterrupt() {
+        if (interrupted) {
+            interrupted = false;
+            throw new CancellationException("GIF render interrupted");
+        }
     }
 
     /** Bytes held by this compositor: working canvases plus stored bases. */

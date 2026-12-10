@@ -34,7 +34,7 @@ public final class GifProbe {
         try {
             GifParser.walk(new StreamIn(first64KiB, QUICK_BYTES), new GifParser.Listener() {
                 @Override public boolean screen(int w, int h, int[] palette) {
-                    return w > 0 && h > 0 && w <= GifParser.MAX_SIDE && h <= GifParser.MAX_SIDE;
+                    return GifParser.sizeOk(w, h);
                 }
                 @Override public boolean application(String id) {
                     if ("NETSCAPE2.0".equals(id) || "ANIMEXTS1.0".equals(id)) animated[0] = true;
@@ -65,8 +65,8 @@ public final class GifProbe {
                 @Override public boolean screen(int w, int h, int[] palette) {
                     size[0] = w;
                     size[1] = h;
-                    if (w <= 0 || h <= 0 || w > GifParser.MAX_SIDE || h > GifParser.MAX_SIDE) {
-                        reject[0] = "size " + w + "x" + h + " over 4096";
+                    if (!GifParser.sizeOk(w, h)) {
+                        reject[0] = "size " + w + "x" + h + " over the limit";
                         return false;
                     }
                     return true;
@@ -95,10 +95,12 @@ public final class GifProbe {
         return new Result(true, "ok", size[0], size[1], frames[0], duration[0]);
     }
 
-    /** Sequential reader with a byte limit; past the limit it reports the end. */
+    /** Sequential reader with its own buffer and a byte limit; past the limit it reports the end. */
     static final class StreamIn implements GifParser.In {
         private final InputStream in;
         private final long limit;
+        private final byte[] buf = new byte[8192];
+        private int at, len;
         private long pos;
 
         StreamIn(InputStream in, long limit) {
@@ -106,18 +108,32 @@ public final class GifProbe {
             this.limit = limit;
         }
 
+        private boolean fill() throws IOException {
+            long room = limit - pos;
+            if (room <= 0) return false;
+            int n = in.read(buf, 0, (int) Math.min(buf.length, room));
+            if (n <= 0) return false;
+            at = 0;
+            len = n;
+            return true;
+        }
+
         @Override public int u8() throws IOException {
-            if (pos >= limit) throw new EOFException();
-            int b = in.read();
-            if (b < 0) throw new EOFException();
+            if (at >= len && !fill()) throw new EOFException();
             pos++;
-            return b;
+            return buf[at++] & 0xFF;
         }
 
         @Override public long position() { return pos; }
 
         @Override public void skip(int n) throws IOException {
-            for (int i = 0; i < n; i++) u8();
+            while (n > 0) {
+                if (at >= len && !fill()) throw new EOFException();
+                int k = Math.min(n, len - at);
+                at += k;
+                pos += k;
+                n -= k;
+            }
         }
     }
 }

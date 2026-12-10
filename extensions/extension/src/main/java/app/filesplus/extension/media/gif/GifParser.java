@@ -9,6 +9,12 @@ final class GifParser {
 
     static final int MAX_SIDE = 4096;
     static final int MAX_FRAMES = 5000;
+    /** Canvas pixels: the player keeps about four canvases, which must fit its 48 MiB budget. */
+    static final int MAX_AREA = 2_500_000;
+
+    static boolean sizeOk(int w, int h) {
+        return w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && (long) w * h <= MAX_AREA;
+    }
 
     /** A byte source that knows its position. {@link #u8()} throws {@link EOFException} at the end. */
     interface In {
@@ -84,6 +90,7 @@ final class GifParser {
             } else if (block == 0x2C) {
                 int x = u16(in), y = u16(in), w = u16(in), h = u16(in);
                 int f = in.u8();
+                if (w > MAX_SIDE || h > MAX_SIDE) throw new IOException("frame too large " + w + "x" + h);
                 int[] local = (f & 0x80) != 0 ? palette(in, 2 << (f & 7), readPalettes) : null;
                 long dataPos = in.position();
                 int minCode = in.u8();
