@@ -21,9 +21,9 @@ Click the button below, or manually add this repo url to Morphe Manager: https:/
 ## 🩹 Patches list
 
 <!-- PATCHES_START EXPANDED -->
-> **[v1.0.0-dev.38](https://github.com/yak9909/FilesPlus/releases/tag/v1.0.0-dev.38)**&nbsp;&nbsp;•&nbsp;&nbsp;`dev`&nbsp;&nbsp;•&nbsp;&nbsp;15 patches total
+> **[v1.0.0-dev.39](https://github.com/yak9909/FilesPlus/releases/tag/v1.0.0-dev.39)**&nbsp;&nbsp;•&nbsp;&nbsp;`dev`&nbsp;&nbsp;•&nbsp;&nbsp;16 patches total
 <details open>
-<summary>📦 Files by Google&nbsp;&nbsp;•&nbsp;&nbsp;15 patches</summary>
+<summary>📦 Files by Google&nbsp;&nbsp;•&nbsp;&nbsp;16 patches</summary>
 <br>
 
 **Package name:** `com.google.android.apps.nbu.files`
@@ -41,6 +41,7 @@ Click the button below, or manually add this repo url to Morphe Manager: https:/
 | [Custom skip duration](#custom-skip-duration) | Customize double-tap and button skip durations; long-press a skip button to change its duration. Optionally, a double-tap rewind near the start goes to the start. |  |
 | [Delete folder from tabs](#delete-folder-from-tabs) | Move the current folder to the FilesPlus trash (kept 30 days) from category tabs, with confirmation and protected folders. |  |
 | [FilesPlus settings](#filesplus-settings) | Put FilesPlus settings and diagnostics in the app's original settings screens. |  |
+| [GIF as video](#gif-as-video) | Opens animated GIFs on the preview's video page, with the seek bar, play/pause and speed. |  |
 | [High-resolution playback](#high-resolution-playback) | Try videos beyond reported decoder limits, enable decoder fallback, and log playback diagnostics. |  |
 | [Multi-select in preview](#multi-select-in-preview) | Add Select / Deselect items to the preview screen's menu to collect files while previewing, and select them in the list when you go back. |  |
 | [Open folder stack](#open-folder-stack) | Lets the storage browser open with a folder stack (volume root down to a folder) so that back and the breadcrumb work. Used by the other features that open the app's own screens. |  |

@@ -1,3 +1,14 @@
+## [1.0.0-dev.39](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.38...v1.0.0-dev.39) (2026-12-10)
+
+### ✨ New Features
+
+* Play animated GIFs on the preview's video page ([f0c73d5](https://github.com/yak9909/FilesPlus/commit/f0c73d55bc073d992fa37989fe903ba577ab40ec))
+
+### 🐛 Bug Fixes
+
+* Harden GIF as video after review ([872f13f](https://github.com/yak9909/FilesPlus/commit/872f13faed75fa251ba38cb688fa504c6d30b7d6))
+* Keep music playing and let the screen sleep on GIF pages ([e669586](https://github.com/yak9909/FilesPlus/commit/e6695860325fed2be8494ffa45922e138136e11d))
+
 ## [1.0.0-dev.38](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.37...v1.0.0-dev.38) (2026-12-10)
 
 ### ✨ New Features
