@@ -1,3 +1,9 @@
+## [1.0.0-dev.38](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.37...v1.0.0-dev.38) (2026-12-10)
+
+### ✨ New Features
+
+* Show file names on video tiles in the storage browser grid ([88a5a9a](https://github.com/yak9909/FilesPlus/commit/88a5a9a82df42d4d7ebcf0e7b7e825234581c74a))
+
 ## [1.0.0-dev.37](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.36...v1.0.0-dev.37) (2026-12-10)
 
 ### ✨ New Features
