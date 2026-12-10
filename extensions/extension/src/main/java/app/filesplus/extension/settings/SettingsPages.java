@@ -152,7 +152,8 @@ public final class SettingsPages {
 
     private static boolean hasItems(String id) {
         return "tabs".equals(id) || "skip".equals(id) || "clipboard".equals(id)
-                || ("preview".equals(id) && PreviewHooks.longPressInstalled())
+                || ("preview".equals(id) && (PreviewHooks.longPressInstalled()
+                        || app.filesplus.extension.media.gif.GifHooks.installed()))
                 || ("switch".equals(id) && ViewSwitch.installed()) || "smb".equals(id)
                 || ("storage".equals(id) && StorageGridColumns.installed())
                 || ("thumbs".equals(id) && VideoThumbHooks.installed());
@@ -204,6 +205,12 @@ public final class SettingsPages {
                             tr("プレビュー中の長押しでファイルを選択・解除",
                                     "Long-press in the preview selects or deselects the file"),
                             ModSettings.PREVIEW_LONG_PRESS_SELECT, ModSettings.DEFAULT_PREVIEW_LONG_PRESS_SELECT);
+                }
+                if (app.filesplus.extension.media.gif.GifHooks.installed()) {
+                    toggle(screen, tr("GIF を動画として再生", "Play GIFs as video"),
+                            tr("動く GIF を動画の画面で開き、シークや速度の変更をできるようにします。",
+                                    "Opens animated GIFs on the video page, with seeking and playback speed."),
+                            ModSettings.PREVIEW_GIF_AS_VIDEO, ModSettings.DEFAULT_PREVIEW_GIF_AS_VIDEO);
                 }
                 break;
             case "clipboard": clipboard(); break;
@@ -527,6 +534,8 @@ public final class SettingsPages {
         row(screen, tr("グリッドの動画の名前のフック", "Video names in storage grid hook"),
                 app.filesplus.extension.browse.VideoTileNames.installed()
                         ? tr("適用済み", "Installed") : tr("未適用", "Not installed"), null);
+        row(screen, tr("GIF を動画として再生", "GIF as video"),
+                app.filesplus.extension.media.gif.GifHooks.summary(japanese), null);
         row(screen, tr("圧縮ファイルのフック", "Archives filter hooks"),
                 app.filesplus.extension.browse.ArchiveFilter.installed()
                         ? tr("適用済み", "Installed") : tr("未適用", "Not installed"), null);
