@@ -531,6 +531,9 @@ public final class SettingsPages {
                 ViewSwitch.hookStatus(japanese), null);
         row(screen, tr("ストレージブラウザのグリッド列数フック", "Storage grid columns hooks"),
                 StorageGridColumns.installed() ? tr("適用済み", "Installed") : tr("未適用", "Not installed"), null);
+        row(screen, tr("グリッドの動画の名前のフック", "Video names in storage grid hook"),
+                app.filesplus.extension.browse.VideoTileNames.installed()
+                        ? tr("適用済み", "Installed") : tr("未適用", "Not installed"), null);
         row(screen, tr("GIF を動画として再生", "GIF as video"),
                 app.filesplus.extension.media.gif.GifHooks.summary(japanese), null);
         row(screen, tr("圧縮ファイルのフック", "Archives filter hooks"),
