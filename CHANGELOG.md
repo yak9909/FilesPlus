@@ -1,3 +1,9 @@
+## [1.0.0-dev.40](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.39...v1.0.0-dev.40) (2026-12-11)
+
+### ✨ New Features
+
+* Let double-taps reach the ends of short GIFs ([df36c18](https://github.com/yak9909/FilesPlus/commit/df36c1849964cd82525aa92bf5c9a648b9d7bff8))
+
 ## [1.0.0-dev.39](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.38...v1.0.0-dev.39) (2026-12-10)
 
 ### ✨ New Features
