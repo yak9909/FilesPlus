@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-10T09:56:52",
-  "description": "## [1.0.0-dev.38](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.37...v1.0.0-dev.38) (2026-12-10)\n\n### ✨ New Features\n\n* Show file names on video tiles in the storage browser grid ([88a5a9a](https://github.com/yak9909/FilesPlus/commit/88a5a9a82df42d4d7ebcf0e7b7e825234581c74a))",
-  "download_url": "https://github.com/yak9909/FilesPlus/releases/download/v1.0.0-dev.38/patches-1.0.0-dev.38.mpp",
+  "created_at": "2026-12-10T20:12:00",
+  "description": "## [1.0.0-dev.39](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.38...v1.0.0-dev.39) (2026-12-10)\n\n### ✨ New Features\n\n* Play animated GIFs on the preview's video page ([f0c73d5](https://github.com/yak9909/FilesPlus/commit/f0c73d55bc073d992fa37989fe903ba577ab40ec))\n\n### 🐛 Bug Fixes\n\n* Harden GIF as video after review ([872f13f](https://github.com/yak9909/FilesPlus/commit/872f13faed75fa251ba38cb688fa504c6d30b7d6))\n* Keep music playing and let the screen sleep on GIF pages ([e669586](https://github.com/yak9909/FilesPlus/commit/e6695860325fed2be8494ffa45922e138136e11d))",
+  "download_url": "https://github.com/yak9909/FilesPlus/releases/download/v1.0.0-dev.39/patches-1.0.0-dev.39.mpp",
   "signature_download_url": "",
-  "version": "1.0.0-dev.38"
+  "version": "1.0.0-dev.39"
 }
