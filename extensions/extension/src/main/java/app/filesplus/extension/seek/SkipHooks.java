@@ -12,12 +12,16 @@ import java.util.Locale;
 
 import app.filesplus.extension.DiagLog;
 import app.filesplus.extension.ModSettings;
+import app.filesplus.extension.media.gif.GifSeek;
 
 public final class SkipHooks {
     private SkipHooks() {}
 
     public static long doubleTapSeconds() {
         try {
+            // A GIF tap just shortened to the end of a short GIF: the overlay shows that amount.
+            long gif = GifSeek.takeLabelSeconds();
+            if (gif > 0) return gif;
             return ModSettings.skipDoubleTapSec();
         } catch (Throwable t) {
             DiagLog.e("seek", "Reading double tap duration", t);

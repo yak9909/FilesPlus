@@ -20,6 +20,17 @@ public final class GifVideoBridge implements GifPlayerState.Host {
         this.view = view;
         this.callback = callback;
         this.player = new GifPlayer(this, view, uri);
+        GifSeek.registerPage(this, uri);
+    }
+
+    /** Double-tap skip (called from the page's quick-seek callbacks): shortened to what is left of a short GIF. */
+    public long skipNanos(long requestedNanos, boolean forward) {
+        try {
+            return GifSeek.clamp(player.durationMs(), player.positionMs(), requestedNanos, forward);
+        } catch (Throwable t) {
+            GifHooks.hookError(t);
+            return requestedNanos;
+        }
     }
 
     // ---- player interface (called through the generated methods, main thread) ----

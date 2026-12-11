@@ -235,6 +235,18 @@ val gifAsVideoPatch = bytecodePatch(
             return-void
         """)
 
+        // Short GIFs: the page's double-tap callbacks ignore a skip that crosses either end, so a GIF page's skip is
+        // shortened to what is left (G3). The callback class also serves audio previews: the helper checks the holder.
+        val time = playerMethods.single { it.parameterTypes.isEmpty() && it.returnType.startsWith("L") }.returnType
+        val skips = buildSkips(playerField, time)
+        // The seek bar's frame thumbnails: the native retriever cannot read GIFs, so GIF pages make no request.
+        val frames = gifFingerprint("scrub frame request") {
+            it.returnType == "V" && it.parameterTypes.map { p -> p.toString() } == listOf("Landroid/net/Uri;", time) &&
+                it.string("The position shouldn't be negative.")
+        }
+        check(frames.implementation!!.registerCount > 3) { "GIF as video: frame request has no free register" }
+        val framesMethod = mutableClassDefBy(frames.definingClass).methods.single { it.toString() == frames.toString() }
+
         // 3. Changes, in an order where each step is harmless without the next: the bridge class (unused until the
         // page stores it), the page's player install and the factory's route (both inert until installed()).
         val bridge = mutableClassDefBy(BRIDGE)
@@ -253,6 +265,22 @@ val gifAsVideoPatch = bytecodePatch(
         holderOwner.methods.add(focus)
         holderOwner.methods.single { it.toString() == focusMethod.toString() }.replaceInstruction(focusAt,
             "invoke-static {${(focusArgs + focusThis).joinToString { "v$it" }}}, $focus")
+
+        // Inert until a page stores the bridge (the helpers keep the skip otherwise).
+        for (skip in skips) {
+            skip.owner.methods.add(skip.helper)
+            skip.callback.addInstructions(0, """
+                invoke-static/range {p0 .. p1}, ${skip.helper}
+                move-result-object p1
+            """.trimIndent())
+        }
+        // Inert until a bridge registers its URI.
+        framesMethod.addInstructionsWithLabels(0, """
+            invoke-static/range {p1 .. p1}, ${GIF}GifSeek;->isGifUri($OBJECT)Z
+            move-result v0
+            if-eqz v0, :frames
+            return-void
+        """.trimIndent(), ExternalLabel("frames", framesMethod.implementation!!.instructions[0]))
 
         factoryOwner.methods.add(route)
         factoryMethod.addInstructionsWithLabels(imageNew, """
@@ -322,6 +350,56 @@ private fun BytecodePatchContext.buildPlayer(exo: ClassDef, player: ClassDef): L
         println("GIF as video fingerprint player $role: 1 match (${m.name})")
     }
     return built
+}
+
+private class Skip(val owner: MutableClass, val callback: MutableMethod, val helper: MutableMethod)
+
+/**
+ * The page's double-tap callbacks (forward, rewind; found by their "videoPlayer is null" logs) and, for each, a
+ * helper that returns the skip a GIF page can use ([BRIDGE]`.skipNanos`) or the given one (built, not yet added).
+ */
+private fun BytecodePatchContext.buildSkips(playerField: FieldReference, time: String): List<Skip> {
+    val markers = linkedMapOf(
+        "fastForward is called when videoPlayer is null." to true,
+        "rewind is called when videoPlayer is null." to false,
+    )
+    val found = markers.map { (marker, forward) ->
+        gifFingerprint(if (forward) "double-tap forward" else "double-tap rewind") { it.string(marker) } to forward
+    }
+    val ownerType = found.map { it.first.definingClass }.distinct().single()
+    val owner = mutableClassDefBy(ownerType)
+    val target = owner.fields.single { !AccessFlags.STATIC.isSet(it.accessFlags) && it.type == OBJECT }
+    val nanos = classDefBy(time).fields.single { !AccessFlags.STATIC.isSet(it.accessFlags) && it.type == "J" }
+    val holder = playerField.definingClass
+    return found.map { (method, forward) ->
+        check(!AccessFlags.STATIC.isSet(method.accessFlags) && method.returnType == "Z" &&
+            method.parameterTypes.map { it.toString() } == listOf(time)) { "GIF as video: double-tap callback shape" }
+        val callback = owner.methods.single { it.toString() == method.toString() }
+        val helper = owner.staticBridge(if (forward) "modKitGifForward" else "modKitGifRewind",
+            listOf(ownerType, time), time, 4, """
+            iget-object v0, p0, $target
+            instance-of v1, v0, $holder
+            if-eqz v1, :keep
+            check-cast v0, $holder
+            iget-object v0, v0, $playerField
+            instance-of v1, v0, $BRIDGE
+            if-eqz v1, :keep
+            check-cast v0, $BRIDGE
+            iget-wide v1, p1, $nanos
+            const/4 v3, ${if (forward) "0x1" else "0x0"}
+            invoke-virtual {v0, v1, v2, v3}, $BRIDGE->skipNanos(JZ)J
+            move-result-wide v1
+            new-instance v0, $time
+            invoke-direct {v0, v1, v2}, $time-><init>(J)V
+            return-object v0
+            :keep
+            return-object p1
+        """, """
+            invoke-static {v0}, $HOOKS->hookError($THROWABLE)V
+            return-object p1
+        """)
+        Skip(owner, callback, helper)
+    }
 }
 
 /** The four callback stubs of the bridge and their replacements (built, not yet swapped). */
