@@ -39,6 +39,8 @@ public final class GifCoreTest {
         run("interruptedRender", GifCoreTest::interruptedRender);
         run("cancelledOpen", GifCoreTest::cancelledOpen);
         run("localUris", GifCoreTest::localUris);
+        run("smbUris", GifCoreTest::smbUris);
+        run("timedProbe", GifCoreTest::timedProbe);
         if (failures.isEmpty()) {
             System.out.println("GIF core: ALL PASS (" + checks + " checks)");
         } else {
@@ -75,6 +77,56 @@ public final class GifCoreTest {
         check("localUris: no scheme", !GifUris.isLocal(null, "media", pkg));
         check("localUris: no authority", !GifUris.isLocal("content", null, pkg));
         check("localUris: no package", !GifUris.isLocal("content", ".provider", ""));
+    }
+
+    /** Our SMB provider is probed too, but off the main thread (G4). */
+    private static void smbUris() {
+        String pkg = "app.filesplus.files";
+        check("smbUris: own SMB provider is SMB", GifUris.kind("content", pkg + ".smb.documents", pkg) == GifUris.SMB);
+        check("smbUris: file is LOCAL", GifUris.kind("file", null, pkg) == GifUris.LOCAL);
+        check("smbUris: MediaStore is LOCAL", GifUris.kind("content", "media", pkg) == GifUris.LOCAL);
+        check("smbUris: another app is OTHER", GifUris.kind("content", "com.whatsapp.provider.media", pkg) == GifUris.OTHER);
+        check("smbUris: another app's smb provider is OTHER",
+                GifUris.kind("content", "com.other.smb.documents", pkg) == GifUris.OTHER);
+    }
+
+    /** The main thread waits a bounded time; a hung read never queues later probes behind it (G4). */
+    private static void timedProbe() throws Exception {
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
+        try {
+            GifTimedProbe probe = new GifTimedProbe(pool);
+            check("timedProbe: fast result", Boolean.TRUE.equals(probe.run(() -> true, 1000)));
+            check("timedProbe: false result", Boolean.FALSE.equals(probe.run(() -> false, 1000)));
+
+            java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+            long start = System.nanoTime();
+            Boolean slow = probe.run(() -> { release.await(); return true; }, 100);
+            long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+            check("timedProbe: timeout is null", slow == null);
+            check("timedProbe: timeout returns in time (" + elapsedMs + " ms)", elapsedMs < 1000);
+
+            boolean[] ran = {false};
+            long busyStart = System.nanoTime();
+            Boolean busy = probe.run(() -> { ran[0] = true; return true; }, 1000);
+            long busyMs = (System.nanoTime() - busyStart) / 1_000_000;
+            check("timedProbe: busy is null", busy == null);
+            check("timedProbe: busy returns at once (" + busyMs + " ms)", busyMs < 200);
+            check("timedProbe: busy task never ran", !ran[0]);
+
+            release.countDown();
+            Boolean again = null;
+            for (int i = 0; i < 50 && again == null; i++) {
+                again = probe.run(() -> true, 1000);
+                if (again == null) Thread.sleep(20);
+            }
+            check("timedProbe: free again after the slow task ends", Boolean.TRUE.equals(again));
+
+            check("timedProbe: throws is false",
+                    Boolean.FALSE.equals(probe.run(() -> { throw new IOException("boom"); }, 1000)));
+            check("timedProbe: free after a throw", Boolean.TRUE.equals(probe.run(() -> true, 1000)));
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     private static void check(String what, boolean ok) {

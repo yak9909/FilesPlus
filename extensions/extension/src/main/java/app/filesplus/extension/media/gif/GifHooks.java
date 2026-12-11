@@ -42,7 +42,8 @@ public final class GifHooks {
 
     /**
      * Image branch of the preview page factory (main thread): true to open the video page instead. Reads at most
-     * the first 64 KiB, and only of files on this device ({@link GifUris}); anything else keeps the image page.
+     * the first 64 KiB, of files on this device and of our SMB provider ({@link GifUris}; SMB is read on another
+     * thread and waited for at most {@link #SMB_WAIT_MS}); anything else keeps the image page.
      */
     public static boolean shouldPlayAsVideo(String mime, String uri) {
         try {
@@ -50,23 +51,60 @@ public final class GifHooks {
             Context context = ModKit.context();
             if (context == null) return false;
             Uri parsed = Uri.parse(uri);
-            if (!GifUris.isLocal(parsed.getScheme(), parsed.getAuthority(), context.getPackageName())) {
+            int kind = GifUris.kind(parsed.getScheme(), parsed.getAuthority(), context.getPackageName());
+            if (kind == GifUris.SMB) {
+                // A network read: never on the main thread, and never wait longer than SMB_WAIT_MS (G4).
+                Boolean ok = smbProbe().run(() -> probe(context, parsed), SMB_WAIT_MS);
+                if (ok == null) {
+                    smbTimeouts++;
+                    rejected++;
+                    return false;
+                }
+                if (ok) { routed++; smbRouted++; } else rejected++;
+                return ok;
+            }
+            if (kind != GifUris.LOCAL) {
                 rejected++;
                 return false;
             }
-            boolean ok;
-            try (ParcelFileDescriptor pfd = context.getContentResolver().openFileDescriptor(parsed, "r")) {
-                if (pfd == null) return false;
-                long size = pfd.getStatSize();
-                InputStream in = new FileInputStream(pfd.getFileDescriptor());
-                ok = GifProbe.quick(in, size);
-            }
+            boolean ok = probe(context, parsed);
             if (ok) routed++; else rejected++;
             return ok;
         } catch (Throwable t) {
             rejected++;
             hookError(t);
             return false;
+        }
+    }
+
+    /** Main thread waits at most this long for an SMB GIF's first 64 KiB (DESIGN §5.6 G4). */
+    private static final long SMB_WAIT_MS = 1500;
+    private static volatile GifTimedProbe smbProbe;
+    private static volatile int smbRouted;
+    private static volatile int smbTimeouts;
+
+    private static GifTimedProbe smbProbe() {
+        GifTimedProbe probe = smbProbe;
+        if (probe != null) return probe;
+        synchronized (GifHooks.class) {
+            if (smbProbe == null) {
+                smbProbe = new GifTimedProbe(java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+                    Thread thread = new Thread(task, "FilesPlus-GifSmbProbe");
+                    thread.setDaemon(true);
+                    return thread;
+                }));
+            }
+            return smbProbe;
+        }
+    }
+
+    /** Reads at most the first 64 KiB. */
+    private static boolean probe(Context context, Uri uri) throws java.io.IOException {
+        try (ParcelFileDescriptor pfd = context.getContentResolver().openFileDescriptor(uri, "r")) {
+            if (pfd == null) return false;
+            long size = pfd.getStatSize();
+            InputStream in = new FileInputStream(pfd.getFileDescriptor());
+            return GifProbe.quick(in, size);
         }
     }
 
@@ -86,6 +124,8 @@ public final class GifHooks {
                 ? "適用済み · 動画で開いた " + routed + " · 画像のまま " + rejected + " · 再生 " + players + " · 失敗 " + failures
                 : "Installed · opened as video " + routed + " · kept as image " + rejected + " · players " + players
                         + " · failures " + failures;
+        base += japanese ? " · SMB 動画で開いた " + smbRouted + " · SMB 時間切れ " + smbTimeouts
+                : " · SMB opened as video " + smbRouted + " · SMB timeouts " + smbTimeouts;
         String last = lastFailure;
         return last == null ? base : base + "\n" + last;
     }
