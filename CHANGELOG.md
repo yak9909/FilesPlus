@@ -1,3 +1,9 @@
+## [1.0.0-dev.41](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.40...v1.0.0-dev.41) (2026-12-11)
+
+### 🐛 Bug Fixes
+
+* Play GIFs from SMB shares as video ([56c9bf2](https://github.com/yak9909/FilesPlus/commit/56c9bf236b098787939c5b369e9f7c9e6d47ecf2))
+
 ## [1.0.0-dev.40](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.39...v1.0.0-dev.40) (2026-12-11)
 
 ### ✨ New Features
