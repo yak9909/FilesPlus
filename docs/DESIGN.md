@@ -994,6 +994,8 @@ interface BrowseSource {                 // 実装: LocalSource（File＋MediaSt
 2. フラグが false のとき（と 1 が開けないとき）の Material のダイアログの一覧（`qrk`）の組み方（設定の単一選択と同じか）。実行時にフラグをどう読むか（`PasteUi` の `nativeFlag`／FAB での判断を使えるか）。
 3. 「切り取り」の項目を足しているフック（プレビュー・両ブラウザの選択モード・︙の 2 つの形）に、もう 1 項目足せるか（順番・アイコン）。
 
+**R0 の結果（2026-12-15、静的解析）**: 1 の「元アプリ独自のシート」は、ボトムシートではなく Compose の DropdownMenu だった（︙のボタンに付く。`List<kji>` の各行を `kje` が描く）。拡張から単体で開く入口が無いので使わない。**シートの部品は、フラグによらず元の Material の単一選択ダイアログ（`SettingsPages.nativeChoices`。`ViewSwitch` の「メディアで表示」と同じ使い方）にする**。行は 1 行の「名前（場所）」。3 は `ClipHooks.menu`／`ClipHooks.list` に 1 行足すだけでよく、パッチは変えない。ダイアログに要る Activity は、前面の Activity を覚える小さな仕組みで取る。計画書は `docs/plans/2026-12-15-send-to.md`。
+
 **タスク（見立て: 中くらい。R0 ＋ 3 タスク）**【補】
 | # | 内容 |
 |---|------|
