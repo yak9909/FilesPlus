@@ -215,21 +215,32 @@ public final class ClipHooks {
         try {
             if (menu == null) return;
             remove(menu);
+            app.filesplus.extension.trash.TrashUi.removeItems(menu);
             if (selection == null) return;
             Context context = ModKit.context();
             ProtoNode node = ProtoNode.decode(selection);
             menu(context, menu, () -> ClipSources.expand(node), ClipSources.hasLocalSelection(node), true);
+            trash(menu, app.filesplus.extension.trash.TrashUi.selection(node), true);
         } catch (Throwable error) { hookError(error); }
+    }
+
+    /** FilesPlus trash rows (DESIGN 5.12.5): its own items, kept apart so a trash failure leaves the clipboard. */
+    private static void trash(Menu menu, app.filesplus.extension.trash.TrashUi.Target target, boolean selection) {
+        try {
+            if (target != null) app.filesplus.extension.trash.TrashUi.add(menu, target, selection);
+        } catch (Throwable error) { app.filesplus.extension.trash.TrashHooks.hookError(error); }
     }
 
     public static void popup(Menu menu, byte[] entry, boolean folder) {
         try {
             if (menu == null) return;
             remove(menu);
+            app.filesplus.extension.trash.TrashUi.removeItems(menu);
             if (entry == null) return;
             ClipSources.Source source = folder ? ClipSources.folder(ProtoNode.decode(entry))
                     : ClipSources.file(ProtoNode.decode(entry));
             menu(ModKit.context(), menu, () -> Collections.singletonList(source), source.eligible());
+            if (folder) trash(menu, app.filesplus.extension.trash.TrashUi.folderRow(source.path), false);
         } catch (Throwable error) { hookError(error); }
     }
 
@@ -239,6 +250,12 @@ public final class ClipHooks {
             if (entry == null || original == null) return original;
             ClipSources.Source source = folder ? ClipSources.folder(ProtoNode.decode(entry))
                     : ClipSources.file(ProtoNode.decode(entry));
+            if (folder) {
+                app.filesplus.extension.trash.TrashUi.Target target = app.filesplus.extension.trash.TrashUi.folderRow(source.path);
+                if (target != null) {
+                    return app.filesplus.extension.trash.TrashUi.addRows(original, target, factory::clipMenuRow);
+                }
+            }
             if (!source.eligible()) return original;
             Context context = ModKit.context();
             List<Object> out = new ArrayList<>(original);

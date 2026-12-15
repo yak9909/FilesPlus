@@ -306,6 +306,20 @@ public final class TrashStoreTest {
         check("delete: a file added after the plan stays", fs.has(TRASH + "/op1/Fold/a/new.txt"));
         check("delete: its folders and the op folder stay", fs.has(TRASH + "/op1/Fold/a") && fs.has(TRASH + "/op1"));
         check("delete: planned files beside it are gone", !fs.has(TRASH + "/op1/Fold/c.txt") && !fs.has(TRASH + "/op1/Fold/a/b.txt"));
+        TrashStore.Entry leftover = find(TrashStore.list(fs, VOL), "op1");
+        TrashStore.DeletePlan again = TrashStore.planDelete(fs, VOL, List.of(leftover));
+        TrashStore.executeDelete(fs, VOL, again);
+        check("delete again: a second confirmed delete removes what was kept", !fs.has(TRASH + "/op1"));
+
+        fs = fixture(now);
+        fs.nodes.remove(TRASH + "/op2-0/f.bin");
+        fs.file(TRASH + "/op2-0/stray.txt", "s");               // item gone, something else left
+        TrashStore.Entry broken2 = find(TrashStore.list(fs, VOL), "op2-0");
+        TrashStore.DeletePlan strayPlan = TrashStore.planDelete(fs, VOL, List.of(broken2));
+        check("plan: a problem op folder plans everything in it but the manifest",
+                broken2.problem != null && strayPlan.refused == null && strayPlan.paths.contains(TRASH + "/op2-0/stray.txt"));
+        TrashStore.executeDelete(fs, VOL, strayPlan);
+        check("delete: a problem op folder is removed completely", !fs.has(TRASH + "/op2-0"));
 
         fs = fixture(now);
         plan = TrashStore.planDelete(fs, VOL, List.of(find(TrashStore.list(fs, VOL), "op1")));

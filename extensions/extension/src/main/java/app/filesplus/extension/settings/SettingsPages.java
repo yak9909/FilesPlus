@@ -33,6 +33,7 @@ import app.filesplus.extension.clip.Clipboard;
 import app.filesplus.extension.move.DestinationHistory;
 import app.filesplus.extension.move.OperationJournal;
 import app.filesplus.extension.smb.*;
+import app.filesplus.extension.trash.TrashHooks;
 import app.filesplus.extension.ui.OriginalScreens;
 import app.filesplus.extension.ui.ScreenArgs;
 import java.io.File;
@@ -148,7 +149,8 @@ public final class SettingsPages {
         return "root".equals(page) || "tabs".equals(page) || "skip".equals(page) || "preview".equals(page)
                 || "clipboard".equals(page) || "switch".equals(page) || "smb".equals(page) || "diag".equals(page)
                 || ("storage".equals(page) && StorageGridColumns.installed())
-                || ("thumbs".equals(page) && VideoThumbHooks.installed());
+                || ("thumbs".equals(page) && VideoThumbHooks.installed())
+                || ("trash".equals(page) && TrashHooks.installed());
     }
 
     private static boolean hasItems(String id) {
@@ -157,7 +159,8 @@ public final class SettingsPages {
                         || app.filesplus.extension.media.gif.GifHooks.installed()))
                 || ("switch".equals(id) && ViewSwitch.installed()) || "smb".equals(id)
                 || ("storage".equals(id) && StorageGridColumns.installed())
-                || ("thumbs".equals(id) && VideoThumbHooks.installed());
+                || ("thumbs".equals(id) && VideoThumbHooks.installed())
+                || ("trash".equals(id) && TrashHooks.installed());
     }
 
     private String pageTitle() { return titleOf(page); }
@@ -172,6 +175,7 @@ public final class SettingsPages {
             case "storage": return tr("ストレージブラウザ", "Storage browser");
             case "smb": return "SMB";
             case "thumbs": return tr("サムネイル", "Thumbnails");
+            case "trash": return tr("ゴミ箱", "Trash");
             case "diag": return tr("診断", "Diagnostics");
             default: return tr("FilesPlus の設定", "FilesPlus settings");
         }
@@ -180,7 +184,7 @@ public final class SettingsPages {
     private void populate() {
         switch (page) {
             case "root":
-                for (String id : new String[]{"tabs", "skip", "preview", "clipboard", "switch", "storage", "smb", "thumbs"}) {
+                for (String id : new String[]{"tabs", "skip", "preview", "clipboard", "switch", "storage", "smb", "thumbs", "trash"}) {
                     if (hasItems(id)) link(screen, id, titleOf(id));
                 }
                 break;
@@ -219,6 +223,7 @@ public final class SettingsPages {
             case "storage": storageGridColumns(); break;
             case "smb": smb(); break;
             case "thumbs": thumbnails(); break;
+            case "trash": if (TrashHooks.installed()) trash(); break;
             case "diag": diagnostics(); break;
             default: break;
         }
@@ -490,6 +495,27 @@ public final class SettingsPages {
                 .putExtra(Intent.EXTRA_SUBJECT, title).putExtra(Intent.EXTRA_TEXT, text), tr("共有", "Share")));
     }
 
+    /** FilesPlus trash (DESIGN 5.12.5): open it, and how many days items are kept. */
+    private void trash() {
+        row(screen, tr("FilesPlus のゴミ箱を開く", "Open the FilesPlus trash"),
+                tr("フォルダタブから削除したフォルダなど", "Folders deleted from the folder tabs, and more"),
+                () -> TrashHooks.open(activity));
+        String title = tr("ゴミ箱に残す日数", "Days to keep in the trash");
+        int[] values = {7, 30, 60};
+        String[] labels = {tr("7 日", "7 days"), tr("30 日（既定）", "30 days (default)"), tr("60 日", "60 days")};
+        Supplier<Integer> selected = () -> {
+            int days = ModSettings.trashRetentionDays();
+            return days == 7 ? 0 : days == 60 ? 2 : 1;
+        };
+        Object pref = preference(title, labels[selected.get()]);
+        bridge.setKey(pref, ModSettings.TRASH_RETENTION_DAYS);
+        bridge.setClick(pref, listener(bridge.clickType(), () -> choices(title, labels, selected.get(), which -> {
+            ModSettings.setTrashRetentionDays(values[which]);
+            bridge.setSummary(pref, labels[which]);
+        })));
+        bridge.addTo(screen, pref);
+    }
+
     private void thumbnails() {
         toggle(screen, tr("動画のサムネイルを保存", "Cache video thumbnails"), null,
                 ModSettings.THUMBS_VIDEO_CACHE, true);
@@ -558,6 +584,7 @@ public final class SettingsPages {
                         DestinationHistory.size() + " in history, first ")
                 + (lastFolder == null ? "-" : lastFolder.getPath()) + tr("、", ", ")
                 + app.filesplus.extension.clip.ClipHooks.sendSummary(japanese), null);
+        if (TrashHooks.installed()) trashDiagnostics();
         row(screen, tr("プレビューの長押しフック", "Preview long-press hook"),
                 PreviewHooks.longPressInstalled() ? tr("適用済み", "Installed") : tr("未適用", "Not installed"),
                 null);
@@ -641,6 +668,27 @@ public final class SettingsPages {
                 bridge.setSummary(codecs, text);
             }));
         }, "ModKit-diagnostics").start();
+    }
+
+    private void trashDiagnostics() {
+        String title = tr("FilesPlus のゴミ箱", "FilesPlus trash");
+        Object summary = row(screen, title, tr("読み込み中…", "Loading…"), null);
+        TrashHooks.summary(activity, japanese, text -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) bridge.setSummary(summary, text);
+        });
+        String test = tr("ゴミ箱の自己テスト", "Trash self test");
+        row(screen, test, tr("内部ストレージの一時フォルダで、戻す・完全に削除・期限を確かめます",
+                "Checks restore, permanent delete and expiry in a temporary folder"), () -> {
+            toast(tr("テスト中…", "Testing…"));
+            TrashHooks.selfTest(activity, text -> {
+                DiagLog.i("trash", "Trash self test:\n" + text);
+                if (!activity.isFinishing() && !activity.isDestroyed()) report(test, text, true);
+            });
+        });
+        String purge = tr("期限切れを今すぐ削除", "Remove expired items now");
+        row(screen, purge, null, () -> TrashHooks.purgeNow(activity, text -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) toast(text);
+        }));
     }
 
     private void operationDiagnostics(Context app) {

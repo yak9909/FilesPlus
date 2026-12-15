@@ -184,14 +184,20 @@ public final class TrashStore {
                 plan.refused = "not a trash folder: " + entry.opDir;
                 return plan;
             }
-            if (entry.itemPath != null) {
-                Fs.Stat item = fs.lstat(entry.itemPath);
-                if (item != null && item.type == Fs.Type.DIRECTORY) {
-                    for (String child : sorted(fs.list(entry.itemPath))) if (plan.topNames.size() < TOP_NAMES) plan.topNames.add(child);
-                } else if (item != null && plan.topNames.size() < TOP_NAMES) {
-                    plan.topNames.add(entry.name != null ? entry.name : entry.opId);
+            // Everything in the op folder but its manifest: the trashed item, and anything left beside it (a file
+            // that arrived after an earlier confirmation, or the leftovers of a broken entry).
+            for (String child : sorted(fs.list(entry.opDir))) {
+                if (child.equalsIgnoreCase(MANIFEST) || child.equalsIgnoreCase(MANIFEST_TMP)) continue;
+                String path = fs.child(entry.opDir, child);
+                Fs.Stat stat = fs.lstat(path);
+                if (stat == null) continue;
+                if (stat.type == Fs.Type.DIRECTORY && path.equals(entry.itemPath)) {
+                    for (String name : sorted(fs.list(path))) if (plan.topNames.size() < TOP_NAMES) plan.topNames.add(name);
+                } else if (plan.topNames.size() < TOP_NAMES) {
+                    plan.topNames.add(child);
                 }
-                if (item != null) walk(fs, entry.itemPath, item, 0, root.device, plan);
+                walk(fs, path, stat, 0, root.device, plan);
+                if (plan.refused != null) return plan;
             }
             if (plan.refused != null) return plan;
             plan.opDirs.add(entry.opDir);

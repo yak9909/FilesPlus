@@ -152,18 +152,31 @@ public final class TrashActions {
         }
     }
 
+    /** A delete plan with the entries it was made from (their original paths go into the confirmation). */
+    public static final class Planned {
+        public final List<TrashStore.Entry> entries;
+        public final TrashStore.DeletePlan plan;
+        Planned(List<TrashStore.Entry> entries, TrashStore.DeletePlan plan) { this.entries = entries; this.plan = plan; }
+    }
+
     /** Builds the delete plan for the confirmation (reads only). {@code ready} runs on the main thread. */
-    public static void plan(Context app, File root, List<String> opIds, Consumer<TrashStore.DeletePlan> ready) {
+    public static void plan(Context app, File root, List<String> opIds, Consumer<Planned> ready) {
         read(() -> {
+            List<TrashStore.Entry> entries = Collections.emptyList();
             TrashStore.DeletePlan plan;
             try {
-                plan = TrashStore.planDelete(FS, root.getPath(), fresh(root, opIds));
+                entries = fresh(root, opIds);
+                plan = entries.isEmpty() ? null : TrashStore.planDelete(FS, root.getPath(), entries);
+                if (plan == null) {
+                    plan = new TrashStore.DeletePlan();
+                    plan.refused = "nothing to delete";
+                }
             } catch (Throwable t) {
                 DiagLog.e(AREA, "Cannot plan a trash delete", t);
                 plan = new TrashStore.DeletePlan();
                 plan.refused = String.valueOf(t);
             }
-            TrashStore.DeletePlan result = plan;
+            Planned result = new Planned(entries, plan);
             main(() -> ready.accept(result));
         });
     }

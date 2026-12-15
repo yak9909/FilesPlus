@@ -127,7 +127,9 @@ public final class ViewSwitch {
         FolderTabContext tab = browser.category == null ? null : FolderTabContext.from(root);
         Activity host = activity(root.getContext());
         boolean available = allowedHost(host, browser)
-                && (browser.folder != null || (tab != null && (tab.isAllTab() || tab.getCurrentFolder() != null)));
+                && (browser.folder != null || (tab != null && (tab.isAllTab() || tab.getCurrentFolder() != null)))
+                // The FilesPlus data folder and its trash are read-only and never media (DESIGN 5.12.5).
+                && (browser.folder == null || !app.filesplus.extension.trash.TrashHooks.readOnlyPath(browser.folder.getPath()));
         MenuItem item = menu.findItem(ITEM);
         if (!available) {
             if (item != null) menu.removeItem(ITEM);
