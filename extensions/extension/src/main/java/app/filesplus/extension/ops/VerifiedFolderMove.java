@@ -102,6 +102,18 @@ public final class VerifiedFolderMove {
             return record(source, manifest.pasteEntries(), manifest.bytes);
         }
 
+        /** Entries of the whole paste, folder contents included. */
+        public int entries() { return entries; }
+
+        /** Bytes of the whole paste. */
+        public long bytes() { return bytes; }
+
+        /** Bytes measured for one source, 0 when it was not measured (missing). */
+        public long bytesOf(String source) {
+            Usage usage = measured.get(source);
+            return usage == null ? 0 : usage.bytes;
+        }
+
         public long availableFileBytes(String source) {
             Usage previous = measured.get(source);
             if (previous == null && entries >= maxEntries) return -1;

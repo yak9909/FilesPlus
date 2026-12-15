@@ -38,6 +38,20 @@ public final class JobCoreTest {
         eq("cancelled", bytes.cancelled(), true);
         eq("empty job", new JobProgress(0, 0).percent(), 0);
 
+        long mb = 1024L * 1024;
+        eq("50 items, 100 MB is small", JobSize.large(50, 100 * mb), false);
+        eq("51 items is large", JobSize.large(51, 0), true);
+        eq("100 MB + 1 is large", JobSize.large(1, 100 * mb + 1), true);
+        eq("limits without the service", JobSize.maxEntries(false), 50);
+        eq("bytes without the service", JobSize.maxBytes(false), 100 * mb);
+        eq("limits with the service", JobSize.maxEntries(true), 100_000);
+        eq("bytes with the service", JobSize.maxBytes(true), Long.MAX_VALUE);
+        eq("enough space", JobSize.missingBytes(1024 * mb, 100 * mb), 0L);
+        eq("exactly total + 64 MB", JobSize.missingBytes(164 * mb, 100 * mb), 0L);
+        eq("one byte short", JobSize.missingBytes(164 * mb - 1, 100 * mb), 1L);
+        eq("headroom alone", JobSize.missingBytes(0, 0), 64 * mb);
+        eq("no overflow", JobSize.missingBytes(0, Long.MAX_VALUE) > 0, true);
+
         if (failed > 0) {
             System.out.println("Job core: FAILED " + failed + " of " + checks);
             System.exit(1);

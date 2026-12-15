@@ -106,8 +106,18 @@ public final class OpService extends Service {
             JobProgress progress;
             synchronized (LOCK) { progress = current; }
             if (intent != null && ACTION_CANCEL.equals(intent.getAction())) {
-                if (progress != null) progress.cancel();
-                if (progress != null) notify(this, progress);
+                // The cancel button is a start too: end() must stop with this newest id, or stopSelf is ignored.
+                JobProgress job;
+                synchronized (LOCK) {
+                    lastStartId = startId;
+                    job = current;
+                }
+                if (job == null) {
+                    stopSelf(startId); // The job already ended (or this is a stale button).
+                } else {
+                    job.cancel();
+                    notify(this, job);
+                }
                 return START_NOT_STICKY;
             }
             startForeground(NOTIFICATION_ID, build(this, progress != null ? progress : new JobProgress(0, 0)),

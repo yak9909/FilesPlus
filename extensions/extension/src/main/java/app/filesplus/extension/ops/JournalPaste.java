@@ -48,6 +48,13 @@ public final class JournalPaste {
      */
     public static void transfer(Fs fs, Journal.Item item, VerifiedCopy.Job job, VerifiedFolderMove.PasteBudget budget,
                                 int fallbackLimit, Host host, Outcome outcome) throws IOException {
+        transfer(fs, item, job, budget, fallbackLimit, host, outcome, () -> false);
+    }
+
+    /** Same, stopping between 1 MiB blocks when {@code cancellation} says so (the item then fails as CANCELLED). */
+    public static void transfer(Fs fs, Journal.Item item, VerifiedCopy.Job job, VerifiedFolderMove.PasteBudget budget,
+                                int fallbackLimit, Host host, Outcome outcome, VerifiedCopy.Cancellation cancellation)
+            throws IOException {
         if (item.refused != null) throw new Failure(VerifiedCopy.Reason.valueOf(item.refused));
         if (job.stopped()) throw new Failure(VerifiedCopy.Reason.HASH_MISMATCH);
         if (item.pathKind == Journal.PathKind.RENAME) {
@@ -58,11 +65,11 @@ public final class JournalPaste {
                 item.copyFallback(fs.lstat(item.source), fallbackLimit);
             }
         }
-        copy(fs, item, job, budget, host, outcome);
+        copy(fs, item, job, budget, host, outcome, cancellation);
     }
 
     private static void copy(Fs fs, Journal.Item item, VerifiedCopy.Job job, VerifiedFolderMove.PasteBudget budget,
-                             Host host, Outcome outcome) throws IOException {
+                             Host host, Outcome outcome, VerifiedCopy.Cancellation cancellation) throws IOException {
         boolean copyOnly = item.pathKind == Journal.PathKind.COPY;
         host.beforeCopy(item);
         item.checkSource();
@@ -70,7 +77,7 @@ public final class JournalPaste {
         String folder = item.job.destination;
         if (item.folder) {
             VerifiedFolderMove.Result copy = VerifiedFolderMove.copy(fs, item.source, fs, folder, item.name,
-                    item.job.removable, job, () -> false, observer, budget);
+                    item.job.removable, job, cancellation, observer, budget);
             outcome.bytes = copy.bytes;
             if (copy.reason != null) throw new Failure(copy.reason);
             for (String relative : copy.children) outcome.children.add(fs.child(item.source, relative));
@@ -78,7 +85,7 @@ public final class JournalPaste {
         } else {
             long maxBytes = copyOnly && budget != null ? budget.availableFileBytes(item.source) : Long.MAX_VALUE;
             VerifiedCopy.Result copy = VerifiedCopy.copy(fs, item.source, fs, folder, item.name, item.job.removable,
-                    job, () -> false, observer, maxBytes);
+                    job, cancellation, observer, maxBytes);
             outcome.bytes = copy.bytes;
             if (!copy.succeeded()) throw new Failure(copy.reason);
             if (copyOnly && budget != null) budget.recordCopiedFile(item.source, copy.bytes);

@@ -3,6 +3,7 @@ package app.filesplus.extension.move;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.webkit.MimeTypeMap;
 import android.widget.Toast;
 
@@ -13,7 +14,11 @@ import app.filesplus.extension.clip.Clipboard;
 import app.filesplus.extension.clip.PasteRules;
 import app.filesplus.extension.clip.PasteTarget;
 import app.filesplus.extension.foldertabs.TabMove;
+import app.filesplus.extension.ops.JobGate;
+import app.filesplus.extension.ops.JobProgress;
+import app.filesplus.extension.ops.JobSize;
 import app.filesplus.extension.ops.Journal;
+import app.filesplus.extension.ops.OpService;
 import app.filesplus.extension.ops.VerifiedCopy;
 import app.filesplus.extension.ops.VerifiedFolderMove;
 
@@ -43,6 +48,7 @@ import java.util.Set;
 public final class MoveQueue {
     private static final String AREA = "move";
     private static final Object LOCK = new Object();
+    private static final JobGate GATE = new JobGate();
     private static final long NO_PAGE = Long.MIN_VALUE;
 
     private static long currentId = NO_PAGE;
@@ -61,6 +67,9 @@ public final class MoveQueue {
     /** Called once on the main thread when a {@link #paste} has finished or was refused. */
     public interface PasteCallback {
         void onDone(PasteResult result);
+
+        /** Main thread: a large paste now runs in the foreground service (before {@link #onDone}). */
+        default void onAccepted() {}
     }
 
     /** Outcome of one {@link #paste}. */
@@ -79,6 +88,8 @@ public final class MoveQueue {
         public int failed;
         /** Items held until the preview page they play on is left. */
         public int held;
+        /** With {@link PasteRules.Reason#NO_SPACE}: bytes still missing. */
+        public long missingBytes;
         private TabMove.Result moveDetails;
     }
 
@@ -91,6 +102,8 @@ public final class MoveQueue {
         final VerifiedCopy.Job copyJob = new VerifiedCopy.Job();
         VerifiedFolderMove.PasteBudget budget;
         Journal.Job record;
+        /** Set while the immediate part runs in the foreground service. */
+        volatile JobProgress progress;
 
         PasteJob(Clipboard.State state, PasteCallback callback) {
             this.state = state;
@@ -283,8 +296,9 @@ public final class MoveQueue {
                     if (batch.paste == null) {
                         result = TabMove.move(batch.app, paths, destination);
                     } else {
+                        // Only the immediate part (id 0) runs under the service and can be cancelled.
                         result = TabMove.transfer(batch.app, paths, batch.paste.record, batch.paste.copyJob,
-                                batch.paste.budget);
+                                batch.paste.budget, job.id == 0 ? batch.paste.progress : null);
                     }
                 }
             }
@@ -435,8 +449,36 @@ public final class MoveQueue {
                 reportPaste(context, paste);
                 return;
             }
+            boolean large = JobSize.large(paste.budget.entries(), paste.budget.bytes());
+            // The same large paste sent again within 10 s (a double tap after the busy mark was lifted) is ignored.
+            if (large && !GATE.admit("paste-" + paste.state.mode, presentPaths, dest.getPath(),
+                    SystemClock.elapsedRealtime())) {
+                release(claimed);
+                paste.result.busy += paste.present.size();
+                paste.present.clear();
+                reportPaste(context, paste);
+                return;
+            }
             paste.record = OperationJournal.begin(context, dest, presentPaths, paste.state.mode == Clipboard.Mode.COPY,
-                    PasteRules.MAX_ITEMS + 1);
+                    PasteRules.maxEntries() + 1);
+            // Bytes that are copied (not renamed) must fit with 64 MB to spare before anything starts (§10.8).
+            long copyBytes = 0;
+            for (Journal.Item item : paste.record.items) {
+                if (item.pathKind != Journal.PathKind.RENAME) copyBytes += paste.budget.bytesOf(item.source);
+            }
+            if (copyBytes > 0) {
+                File probe = dest.isDirectory() ? dest : dest.getParentFile();
+                long missingBytes = JobSize.missingBytes(probe == null ? 0 : probe.getUsableSpace(), copyBytes);
+                if (missingBytes > 0) {
+                    release(claimed);
+                    paste.result.refused = PasteRules.Reason.NO_SPACE;
+                    paste.result.missingBytes = missingBytes;
+                    for (Journal.Item item : paste.record.items) OperationJournal.fail(item, "NO_SPACE");
+                    TabMove.closeJournal(paste.record);
+                    reportPaste(context, paste);
+                    return;
+                }
+            }
             if (!dest.isDirectory() && createIfMissing && !dest.mkdir() && !dest.isDirectory()) {
                 release(claimed);
                 paste.result.refused = PasteRules.Reason.NOT_WRITABLE;
@@ -477,16 +519,54 @@ public final class MoveQueue {
             if (!held.isEmpty()) toast(context, heldText(context, held.size()));
             if (!now.isEmpty()) {
                 List<String> paths = new ArrayList<>();
-                for (ClipItem item : now) paths.add(item.path());
-                run(new Job(batch, 0, null, paths)); // Already on the file thread.
+                long nowBytes = 0;
+                for (ClipItem item : now) {
+                    paths.add(item.path());
+                    nowBytes += paste.budget.bytesOf(item.path());
+                }
+                if (large) startForeground(context, paste, dest, paths.size(), nowBytes);
+                try {
+                    run(new Job(batch, 0, null, paths)); // Already on the file thread.
+                } finally {
+                    // Held items run later without the service (the page they play on must be left first).
+                    if (paste.progress != null) OpService.end(context, paste.progress);
+                }
             }
         } catch (Throwable t) {
             DiagLog.e(AREA, "paste plan failed", t);
+            if (paste.progress != null) OpService.end(context, paste.progress);
             release(claimed);
             TabMove.closeJournal(paste.record);
             paste.result.refused = PasteRules.Reason.NOT_WRITABLE;
             reportPaste(context, paste);
         }
+    }
+
+    /**
+     * A large paste shows its progress and a cancel button in the foreground service. Once the service runs, the
+     * caller is told the paste was accepted (so its busy mark can go; {@code inFlight} still guards the sources).
+     * When the service cannot start, the paste runs on without a notification.
+     */
+    private static void startForeground(Context context, PasteJob paste, File dest, int items, long bytes) {
+        boolean ja = "ja".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage());
+        String folder = dest.getName().isEmpty() ? dest.getPath() : dest.getName();
+        boolean copy = paste.state.mode == Clipboard.Mode.COPY;
+        String title = ja ? folder + (copy ? " にコピー中" : " へ移動中")
+                : (copy ? "Copying to " : "Moving to ") + folder;
+        JobProgress progress = new JobProgress(items, bytes);
+        if (!OpService.begin(context, progress, title)) {
+            DiagLog.i(AREA, "Large paste runs without the foreground service: " + dest);
+            return;
+        }
+        paste.progress = progress;
+        if (paste.callback == null) return;
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                paste.callback.onAccepted();
+            } catch (Throwable t) {
+                DiagLog.e(AREA, "paste accepted callback failed", t);
+            }
+        });
     }
 
     private static void release(List<?> paths) {
@@ -551,7 +631,9 @@ public final class MoveQueue {
     private static void reportPaste(Context context, PasteJob paste) {
         PasteResult result = paste.result;
         if (context != null) {
-            toast(context, result.refused != null
+            toast(context, result.refused == PasteRules.Reason.NO_SPACE && result.missingBytes > 0
+                    ? PasteRules.noSpaceMessage(context, result.missingBytes)
+                    : result.refused != null
                     ? PasteRules.message(context, result.refused, paste.state == null ? 0 : paste.state.items.size(),
                             result.destination == null ? "" : result.destination.getName())
                     : pasteMessage(context, result));
@@ -612,6 +694,10 @@ public final class MoveQueue {
         if (result == null) return summary;
         // Text toasts can truncate the summary, so put the reason before the destination path.
         StringBuilder text = new StringBuilder();
+        if (result.reasons.contains(VerifiedCopy.Reason.CANCELLED)) {
+            text.append(ja ? "キャンセルしました（残りは元の場所にあります）"
+                    : "Cancelled (the rest stays where it was)").append('\n');
+        }
         if (result.reasons.contains(VerifiedCopy.Reason.TOP_LEVEL_LINK)) {
             text.append(ja ? "リンクは移動できません" : "Links cannot be moved").append('\n');
         }

@@ -14,8 +14,10 @@ import app.filesplus.extension.clip.PasteRules;
 import app.filesplus.extension.move.OperationJournal;
 import app.filesplus.extension.ops.Fs;
 import app.filesplus.extension.ops.Journal;
+import app.filesplus.extension.ops.JobProgress;
 import app.filesplus.extension.ops.JournalPaste;
 import app.filesplus.extension.ops.LocalFs;
+import app.filesplus.extension.ops.OpService;
 import app.filesplus.extension.ops.VerifiedCopy;
 import app.filesplus.extension.ops.VerifiedFolderMove;
 
@@ -137,11 +139,20 @@ public final class TabMove {
 
     /** Recounts present items on the file executor before the paste touches the destination. */
     public static VerifiedFolderMove.PasteBudget measurePaste(List<String> sources) throws IOException {
-        return VerifiedFolderMove.measurePaste(LOCAL, sources, PasteRules.MAX_ITEMS, PasteRules.MAX_BYTES);
+        return VerifiedFolderMove.measurePaste(LOCAL, sources, PasteRules.maxEntries(), PasteRules.maxBytes());
     }
 
     public static Result transfer(Context context, List<String> sources, Journal.Job record, VerifiedCopy.Job job,
                                   VerifiedFolderMove.PasteBudget budget) {
+        return transfer(context, sources, record, job, budget, null);
+    }
+
+    /**
+     * Same, reporting each finished item to {@code progress} (and its notification) and stopping when it is
+     * cancelled: the running item stops between 1 MiB blocks, the items not started fail as CANCELLED (DESIGN §10.8).
+     */
+    public static Result transfer(Context context, List<String> sources, Journal.Job record, VerifiedCopy.Job job,
+                                  VerifiedFolderMove.PasteBudget budget, JobProgress progress) {
         Result result = new Result();
         List<String> oldPaths = new ArrayList<>();
         List<String> newPaths = new ArrayList<>();
@@ -151,6 +162,9 @@ public final class TabMove {
         for (String path : sources) {
             Journal.Item item = record.item(path);
             try {
+                if (progress != null && progress.cancelled()) {
+                    throw new JournalPaste.Failure(VerifiedCopy.Reason.CANCELLED);
+                }
                 if (item.refused != null) {
                     if (item.pathKind == Journal.PathKind.COPY_MOVE) {
                         lastCrossVolumeCopy = "0 bytes, 0 ms, 0.00 MB/s, FAILED/" + item.refused;
@@ -168,6 +182,7 @@ public final class TabMove {
                 if (!copyOnly && parent.getCanonicalPath().equalsIgnoreCase(record.destination)) {
                     item.done();
                     result.skipped++;
+                    advance(context, progress, budget, path);
                     continue;
                 }
                 if (item.folder) {
@@ -184,7 +199,8 @@ public final class TabMove {
                 if (item.pathKind == Journal.PathKind.RENAME && item.folder) {
                     childPaths.addAll(FolderTrash.mediaPaths(context, source));
                 }
-                JournalPaste.Outcome outcome = transferItem(item, job, budget, result);
+                JournalPaste.Outcome outcome = transferItem(item, job, budget, result,
+                        progress != null ? progress : () -> false);
                 if (outcome.copied) {
                     childPaths.clear();
                     childPaths.addAll(outcome.children);
@@ -222,6 +238,7 @@ public final class TabMove {
                 }
                 DiagLog.e(AREA, (copyOnly ? "Failed to copy " : "Failed to move ") + path + " (" + reason + ")", t);
             }
+            advance(context, progress, budget, path);
         }
         result.hashStopped = job.stopped();
         syncMediaStore(context, oldPaths, newPaths);
@@ -236,6 +253,14 @@ public final class TabMove {
         DiagLog.i(AREA, (copyOnly ? "Copy to " : "Move to ") + destination + ": " + completed
                 + ", skipped=" + result.skipped + ", failed=" + result.failed);
         return result;
+    }
+
+    private static void advance(Context context, JobProgress progress, VerifiedFolderMove.PasteBudget budget,
+                                String path) {
+        if (progress == null) return;
+        progress.itemDone();
+        if (budget != null) progress.addBytes(budget.bytesOf(path));
+        OpService.update(context, progress);
     }
 
     private static final JournalPaste.Host HOST = new JournalPaste.Host() {
@@ -258,14 +283,15 @@ public final class TabMove {
 
     /** Runs one item through the shared journaled steps and logs the copy summary for Diagnostics. */
     private static JournalPaste.Outcome transferItem(Journal.Item item, VerifiedCopy.Job job,
-                                                     VerifiedFolderMove.PasteBudget budget, Result result)
+                                                     VerifiedFolderMove.PasteBudget budget, Result result,
+                                                     VerifiedCopy.Cancellation cancellation)
             throws IOException {
         long started = System.nanoTime();
         JournalPaste.Outcome outcome = new JournalPaste.Outcome();
         String summary = "FAILED/" + VerifiedCopy.Reason.IO;
         try {
-            JournalPaste.transfer(LOCAL, item, job, budget, budget == null ? 100_000 : PasteRules.MAX_ITEMS + 1,
-                    HOST, outcome);
+            JournalPaste.transfer(LOCAL, item, job, budget, budget == null ? 100_000 : PasteRules.maxEntries() + 1,
+                    HOST, outcome, cancellation);
             boolean copyOnly = item.pathKind == Journal.PathKind.COPY;
             summary = copyOnly ? "COPIED" : "MOVED";
             if (outcome.sourceKept) {

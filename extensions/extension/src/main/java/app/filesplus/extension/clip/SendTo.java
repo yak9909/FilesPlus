@@ -205,7 +205,11 @@ final class SendTo {
         try {
             ClipHooks.work(() -> {
                 try {
-                    MoveQueue.paste(app, request.state, folder, false, result -> done(request, result));
+                    MoveQueue.paste(app, request.state, folder, false, new MoveQueue.PasteCallback() {
+                        @Override public void onDone(MoveQueue.PasteResult result) { done(request, result); }
+
+                        @Override public void onAccepted() { accepted(request); }
+                    });
                 } catch (Throwable t) {
                     DiagLog.e(AREA, "send-to paste failed", t);
                     MAIN.post(() -> done(request, null));
@@ -217,14 +221,24 @@ final class SendTo {
         }
     }
 
-    private static void done(Request request, MoveQueue.PasteResult result) {
+    /** A large send now runs in the foreground service: another send may start (the sources stay guarded). */
+    private static void accepted(Request request) {
         if (request == null || sending != request) return;
         sending = null;
+        Clipboard.notifyListeners();
+    }
+
+    private static void done(Request request, MoveQueue.PasteResult result) {
+        if (request == null || request.finished) return;
+        // A request that is neither running nor accepted earlier was replaced: ignore it as before.
+        if (sending != request && result == null) return;
+        request.finished = true;
         if (result != null) {
             if (result.moved + result.copied > 0) succeeded++;
             else if (result.refused != null) refused++;
             else failed++;
         }
+        if (sending == request) sending = null;
         Clipboard.notifyListeners();
     }
 
@@ -297,6 +311,8 @@ final class SendTo {
         final WeakReference<Activity> selectionHost;
         boolean chosen;
         boolean waitingForPicker;
+        /** Main thread: the result was counted (a large send is counted when it ends, after its busy mark went). */
+        boolean finished;
 
         Request(long token, WeakReference<Activity> selectionHost) {
             this.token = token;

@@ -81,7 +81,7 @@ public final class ClipItem {
     }
 
     public static ClipItem measure(File file, long mediaId) {
-        return measure(file, mediaId, PasteRules.MAX_ITEMS, PasteRules.MAX_BYTES);
+        return measure(file, mediaId, PasteRules.maxEntries(), PasteRules.maxBytes());
     }
 
     /** Same with explicit limits (for tests). */
