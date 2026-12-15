@@ -345,8 +345,13 @@ final class PasteUi implements View.OnAttachStateChangeListener {
         request.waitingForPicker = false;
         ClipHooks.work(() -> {
             try {
+                // A large paste lifts the busy mark once the foreground service runs it (inFlight guards the sources).
                 MoveQueue.paste(app, request.snapshot, destination.folder(), destination.createIfMissing(),
-                        result -> done(request));
+                        new MoveQueue.PasteCallback() {
+                            @Override public void onDone(MoveQueue.PasteResult result) { done(request); }
+
+                            @Override public void onAccepted() { done(request); }
+                        });
             } catch (Throwable t) {
                 ClipHooks.hookError(t);
                 MAIN.post(() -> done(request));

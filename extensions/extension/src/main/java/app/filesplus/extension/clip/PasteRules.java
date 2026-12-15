@@ -2,6 +2,10 @@ package app.filesplus.extension.clip;
 
 import android.content.Context;
 
+import app.filesplus.extension.ModKit;
+import app.filesplus.extension.ops.JobSize;
+import app.filesplus.extension.ops.OpService;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -20,12 +24,37 @@ import java.util.Locale;
  * them. A paste where only some items are already in the folder is allowed (those are skipped).
  */
 public final class PasteRules {
-    /** More than this many items need the OpEngine (S6). */
-    public static final int MAX_ITEMS = 50;
-    /** More than this many bytes in total need the OpEngine (S6). */
-    public static final long MAX_BYTES = 100L * 1024 * 1024;
+    /** More than this many items run in the foreground service; the limit when the service is missing (S6). */
+    public static final int MAX_ITEMS = JobSize.SMALL_ITEMS;
+    /** More than this many bytes run in the foreground service; the limit when the service is missing (S6). */
+    public static final long MAX_BYTES = JobSize.SMALL_BYTES;
+    private static volatile Boolean serviceAvailable;
+    /** Self test only: the limits to check against (null = the real ones). */
+    private static volatile Boolean serviceForTest;
 
     private PasteRules() {}
+
+    /** Self test only: check the rules as if the service were there or not; null restores the real limits. */
+    static void useServiceForTest(Boolean available) { serviceForTest = available; }
+
+    /** True when the patched manifest has the foreground service, so large pastes are allowed. */
+    public static boolean serviceAvailable() {
+        Boolean forced = serviceForTest;
+        if (forced != null) return forced;
+        Boolean known = serviceAvailable;
+        if (known == null) {
+            Context context = ModKit.context();
+            known = context != null && OpService.available(context);
+            if (context != null) serviceAvailable = known;
+        }
+        return known;
+    }
+
+    /** Entries one paste may have, folder contents included (DESIGN §10.8). */
+    public static int maxEntries() { return JobSize.maxEntries(serviceAvailable()); }
+
+    /** Bytes one paste may have. */
+    public static long maxBytes() { return JobSize.maxBytes(serviceAvailable()); }
 
     public enum Reason {
         /** Every item is already in the target folder. */
@@ -46,7 +75,9 @@ public final class PasteRules {
         /** The "All" tab setting does not give a folder to paste into. */
         ALL_TAB_DISABLED,
         /** The clipboard has nothing in it. */
-        EMPTY
+        EMPTY,
+        /** The destination volume lacks the space for the copied bytes plus 64 MB (found when the paste starts). */
+        NO_SPACE
     }
 
     public static final class Result {
@@ -137,7 +168,7 @@ public final class PasteRules {
             entries += Math.max(1, item.fileCount());
             bytes += Math.max(0, item.size());
         }
-        return entries > MAX_ITEMS || bytes > MAX_BYTES;
+        return entries > maxEntries() || bytes > maxBytes();
     }
 
     private static boolean writable(File dest, boolean createIfMissing) {
@@ -213,6 +244,14 @@ public final class PasteRules {
 
     // ---- user-visible text ------------------------------------------------------------------------------------
 
+    /** The NO_SPACE sentence with the amount still missing, rounded up to whole megabytes. */
+    public static String noSpaceMessage(Context context, long missingBytes) {
+        boolean ja = "ja".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage());
+        long mb = Math.max(1, (missingBytes + 1024 * 1024 - 1) / (1024 * 1024));
+        return ja ? "貼り付け先の空き容量が足りません（あと " + mb + " MB 必要）"
+                : "Not enough free space at the destination (" + mb + " MB more needed)";
+    }
+
     /**
      * A short sentence for a refused paste (Japanese or English by the app's language). SAME_FOLDER uses the app's
      * own plurals {@code error_move_to_same_directory} when they can be found.
@@ -240,8 +279,16 @@ public final class PasteRules {
                 return ja ? "この場所（Android・.FilesPlus など）には貼り付けられません"
                         : "Cannot paste here (Android, .FilesPlus and similar)";
             case TOO_LARGE:
+                if (serviceAvailable()) {
+                    return ja ? "一度に貼り付けられるのは、フォルダの中身も含めて " + String.format("%,d", maxEntries())
+                            + " 件までです。選ぶ数を減らしてください"
+                            : "At most " + String.format("%,d", maxEntries())
+                            + " items (folder contents included) can be pasted at once. Please select fewer";
+                }
                 return ja ? "一度に貼り付けられるのは、フォルダの中身も含めて 50 件・100MB までです。選ぶ数を減らしてください"
                         : "At most 50 items / 100MB (folder contents included) can be pasted at once. Please select fewer";
+            case NO_SPACE:
+                return ja ? "貼り付け先の空き容量が足りません" : "Not enough free space at the destination";
             case SMB:
                 return ja ? "SMB への貼り付け・SMB からの切り取りは次の版で対応します"
                         : "SMB is supported in a later version";

@@ -15,6 +15,7 @@ import app.filesplus.extension.clip.Clipboard.Mode;
 import app.filesplus.extension.move.MoveQueue;
 import app.filesplus.extension.move.OperationJournal;
 import app.filesplus.extension.ops.Journal;
+import app.filesplus.extension.ops.OpService;
 import app.filesplus.extension.ops.VerifiedCopy;
 import app.filesplus.extension.move.DestinationHistory;
 import app.filesplus.extension.foldertabs.TabMove;
@@ -32,6 +33,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -79,10 +81,14 @@ public final class PasteSelfTest {
      */
     public static String runRules(File base) {
         Report report = new Report();
+        // The 50 items / 100MB checks hold without the service (S6); the service part sets its own limits.
+        PasteRules.useServiceForTest(false);
         try {
             rules(report, base.getCanonicalFile());
         } catch (Throwable t) {
             report.check("unexpected exception", false, t.toString());
+        } finally {
+            PasteRules.useServiceForTest(null);
         }
         return report.finish();
     }
@@ -198,6 +204,24 @@ public final class PasteSelfTest {
                 && limited.fileCount() == 2 && limited.size() == 1200, null);
         r.rule("TOO_LARGE: old unmeasured folder", PasteRules.check(state(item(small, 0, true)),
                 folder(dst, roots)), PasteRules.Reason.TOO_LARGE);
+        // With the foreground service (S6): only 100,000 entries are the limit, bytes are not.
+        PasteRules.useServiceForTest(true);
+        try {
+            r.rule("service: OK 51 items", PasteRules.check(state(many(src, 51, 1)), folder(dst, roots)), null);
+            r.rule("service: OK one item of 100MB + 1 byte",
+                    PasteRules.check(state(item(new File(src, "big.bin"), PasteRules.MAX_BYTES + 1, false)),
+                            folder(otherVolume, roots)), null);
+            r.rule("service: OK folder with 51 files", PasteRules.check(state(item(large)), folder(dst, roots)), null);
+            r.rule("service: OK folder of 100,000 entries", PasteRules.check(state(new ClipItem(
+                    small.getPath(), 0, small.getName(), 1, true, 100_000, false)), folder(dst, roots)), null);
+            r.rule("service: TOO_LARGE folder of 100,001 entries", PasteRules.check(state(new ClipItem(
+                    small.getPath(), 0, small.getName(), 1, true, 100_001, false)), folder(dst, roots)),
+                    PasteRules.Reason.TOO_LARGE);
+            r.rule("service: TOO_LARGE old unmeasured folder", PasteRules.check(state(item(small, 0, true)),
+                    folder(dst, roots)), PasteRules.Reason.TOO_LARGE);
+        } finally {
+            PasteRules.useServiceForTest(false);
+        }
         // SMB
         r.rule("SMB: an SMB target",
                 PasteRules.check(state(item(fileA)), PasteTarget.ofLocation(Location.smb("c1", "share", "a"))), PasteRules.Reason.SMB);
@@ -301,6 +325,7 @@ public final class PasteSelfTest {
             journaledReservations(r, context, base);
             realPaste(r, context, base);
             realCopyPaste(r, context, base);
+            largePasteWithoutService(r, context, base);
         } catch (Throwable t) {
             r.check("unexpected exception", false, t.toString());
         } finally {
@@ -377,6 +402,16 @@ public final class PasteSelfTest {
         got = Clipboard.get(context);
         r.check("clipboard: add keeps one copy of equal paths", got.items.size() == 3
                 && got.items.get(2).isDir() && got.items.get(2).mediaId() == 7, got.items.size() + " item(s)");
+        // S6: an Add while a cut paste runs; the finished paste moved clip1, clip2 stayed (failed).
+        Clipboard.replace(context, Mode.CUT, Arrays.asList(item(f1), item(f2)));
+        Clipboard.State pasted = Clipboard.get(context);
+        File f4 = write(new File(base, "clip4.txt"), "4");
+        Clipboard.add(context, Mode.CUT, Collections.singletonList(item(f4)));
+        Clipboard.finishCut(context, pasted, Collections.singletonList(item(f2)));
+        got = Clipboard.get(context);
+        r.check("clipboard: an Add during a cut paste keeps the added and remaining items, not the moved ones",
+                got.mode == Mode.CUT && got.items.size() == 2 && got.items.get(0).path().equals(f2.getPath())
+                        && got.items.get(1).path().equals(f4.getPath()), got.items.size() + " item(s)");
         Clipboard.replace(context, Mode.CUT, Collections.singletonList(item(f1)));
         r.check("clipboard: cut replaces the contents", Clipboard.get(context).items.size() == 1, null);
         SharedPreferences prefs = context.getSharedPreferences("filesplus_clipboard_selftest", Context.MODE_PRIVATE);
@@ -483,6 +518,44 @@ public final class PasteSelfTest {
                         && "inner".equals(read(new File(dst, "sub (1)/inner.txt")))
                         && "A".equals(read(new File(dst, "a (2).txt")))
                         && "inner".equals(read(new File(dst, "sub (2)/inner.txt"))), null);
+    }
+
+    /** S6: a large paste whose foreground service cannot start still runs to the end, without a notification. */
+    private static void largePasteWithoutService(Report r, Context context, File base) throws Exception {
+        if (!PasteRules.serviceAvailable()) {
+            r.skip("large paste without the service", "the foreground service is not in this build");
+            return;
+        }
+        File src = mkdir(new File(base, "large/src"));
+        File dst = mkdir(new File(base, "large/dst"));
+        List<ClipItem> items = new ArrayList<>();
+        for (int i = 0; i < 60; i++) items.add(item(write(new File(src, "f" + i + ".txt"), "file " + i)));
+        Clipboard.replace(context, Mode.COPY, items);
+        AtomicReference<MoveQueue.PasteResult> out = new AtomicReference<>();
+        AtomicBoolean accepted = new AtomicBoolean();
+        CountDownLatch done = new CountDownLatch(1);
+        OpService.refuseForTest = true;
+        try {
+            MoveQueue.paste(context, Clipboard.get(context), dst, false, new MoveQueue.PasteCallback() {
+                @Override public void onDone(MoveQueue.PasteResult result) {
+                    out.set(result);
+                    done.countDown();
+                }
+
+                @Override public void onAccepted() { accepted.set(true); }
+            });
+            awaitCompletion(done);
+        } finally {
+            OpService.refuseForTest = false;
+        }
+        MoveQueue.PasteResult result = out.get();
+        boolean all = true;
+        for (int i = 0; i < 60; i++) all &= ("file " + i).equals(read(new File(dst, "f" + i + ".txt")));
+        r.check("large paste without the service: 60 files copied, not handed to the service",
+                result != null && result.refused == null && result.copied == 60 && result.failed == 0 && all
+                        && !accepted.get(),
+                result == null ? "no result" : "copied " + result.copied + ", failed " + result.failed
+                        + ", refused " + result.refused + ", accepted " + accepted.get());
     }
 
     private static void interruptedPastes(Report r, Context context, File base) throws Exception {
