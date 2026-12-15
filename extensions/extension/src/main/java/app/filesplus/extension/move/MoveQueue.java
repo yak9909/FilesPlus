@@ -315,7 +315,7 @@ public final class MoveQueue {
                 finishPaste(batch);
                 return;
             }
-            if (total.moved > 0) DestinationHistory.recordLast(batch.destination);
+            if (total.moved > 0) DestinationHistory.record(batch.destination);
             String summary = message(batch.destination, total.moved, total.skipped, total.failed);
             boolean ja = "ja".equals(batch.app.getResources().getConfiguration().getLocales().get(0).getLanguage());
             toast(batch.app, withMoveNotes(summary, ja, total));
@@ -516,7 +516,7 @@ public final class MoveQueue {
             result.sameFolder = moves.skipped;
             result.failed = moves.failed;
             result.moveDetails = moves;
-            if (moves.moved > 0 || moves.copied > 0) DestinationHistory.recordLast(batch.destination);
+            if (moves.moved > 0 || moves.copied > 0) DestinationHistory.record(batch.destination);
             if (paste.state.mode == Clipboard.Mode.CUT) {
                 List<ClipItem> remaining = new ArrayList<>();
                 if (moves.failed > 0) {

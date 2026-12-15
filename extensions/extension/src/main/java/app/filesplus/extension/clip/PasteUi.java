@@ -225,8 +225,11 @@ final class PasteUi implements View.OnAttachStateChangeListener {
         }
     }
 
+    /** True while a paste is between its tap and its end (picker included). Main thread. */
+    static boolean busy() { return active != null; }
+
     private boolean enabled() {
-        return active == null && decision != null && decision.ok && root.isAttachedToWindow();
+        return active == null && !SendTo.busy() && decision != null && decision.ok && root.isAttachedToWindow();
     }
 
     private void renderMenu() {

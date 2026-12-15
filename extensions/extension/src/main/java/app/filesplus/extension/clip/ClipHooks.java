@@ -33,6 +33,7 @@ public final class ClipHooks {
     private static final int CUT = 0x7e434c31;
     private static final int ADD = 0x7e434c32;
     private static final int COPY = 0x7e434c33;
+    private static final int SEND = 0x7e434c36;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static final Map<Menu, Object> REQUESTS = new WeakHashMap<>();
@@ -86,6 +87,9 @@ public final class ClipHooks {
 
     static void work(Runnable task) { WORKER.execute(task); }
 
+    /** Diagnostics line for "Send to…" (counts since the process started). Main thread. */
+    public static String sendSummary(boolean japanese) { return SendTo.summary(japanese); }
+
     public static String previewPagePath(Object entry) {
         try {
             if (!installed()) return null;
@@ -120,15 +124,21 @@ public final class ClipHooks {
         return japanese(context) ? "クリップボードに追加" : "Add to clipboard";
     }
 
-    private interface Sources { List<ClipSources.Source> read() throws Exception; }
+    interface Sources { List<ClipSources.Source> read() throws Exception; }
 
     private static void remove(Menu menu) {
         menu.removeItem(CUT);
         menu.removeItem(COPY);
+        menu.removeItem(SEND);
         menu.removeItem(ADD);
     }
 
     private static void menu(Context context, Menu menu, Sources sources, boolean available) {
+        menu(context, menu, sources, available, false);
+    }
+
+    /** {@code selection}: the menu belongs to a selection mode, which a send closes once a folder is chosen. */
+    private static void menu(Context context, Menu menu, Sources sources, boolean available, boolean selection) {
         remove(menu);
         if (!available) return;
         int restoreId = context.getResources().getIdentifier("restore_action", "id", context.getPackageName());
@@ -143,6 +153,7 @@ public final class ClipHooks {
         if (!enabled) return;
         addMenuItem(menu, CUT, context.getString(android.R.string.cut), action(context, sources, Mode.CUT, false));
         addMenuItem(menu, COPY, copyLabel(context), action(context, sources, Mode.COPY, false));
+        addMenuItem(menu, SEND, SendLabels.menu(japanese(context)), send(context, sources, selection));
         Clipboard.State state = Clipboard.get(context);
         if (state.canAdd(state.mode)) {
             addMenuItem(menu, ADD, addLabel(context), action(context, sources, state.mode, true));
@@ -183,7 +194,7 @@ public final class ClipHooks {
                             if (target == null || view == null || REQUESTS.get(target) != request) return;
                             FolderTabContext latest = FolderTabContext.from(view);
                             if (latest == null || !java.util.Arrays.equals(ids, latest.selectedIds())) return;
-                            menu(context, target, () -> resolved, available);
+                            menu(context, target, () -> resolved, available, true);
                         } catch (Throwable error) { hookError(error); }
                     });
                 } catch (Throwable error) { hookError(error); }
@@ -207,7 +218,7 @@ public final class ClipHooks {
             if (selection == null) return;
             Context context = ModKit.context();
             ProtoNode node = ProtoNode.decode(selection);
-            menu(context, menu, () -> ClipSources.expand(node), ClipSources.hasLocalSelection(node));
+            menu(context, menu, () -> ClipSources.expand(node), ClipSources.hasLocalSelection(node), true);
         } catch (Throwable error) { hookError(error); }
     }
 
@@ -234,6 +245,7 @@ public final class ClipHooks {
             Sources sources = () -> Collections.singletonList(source);
             out.add(factory.clipMenuRow(context.getString(android.R.string.cut), action(context, sources, Mode.CUT, false)));
             out.add(factory.clipMenuRow(copyLabel(context), action(context, sources, Mode.COPY, false)));
+            out.add(factory.clipMenuRow(SendLabels.menu(japanese(context)), send(context, sources, false)));
             Clipboard.State state = Clipboard.get(context);
             if (state.canAdd(state.mode)) {
                 out.add(factory.clipMenuRow(addLabel(context), action(context, sources, state.mode, true)));
@@ -244,6 +256,36 @@ public final class ClipHooks {
 
     private static Runnable action(Context context, Sources sources, Mode mode, boolean add) {
         return () -> { try { enqueue(context, sources, mode, add); } catch (Throwable error) { hookError(error); } };
+    }
+
+    private static Runnable send(Context context, Sources sources, boolean selection) {
+        return () -> { try { SendTo.start(context, sources, selection); } catch (Throwable error) { hookError(error); } };
+    }
+
+    /** What a menu action picked up: the eligible, existing items (no duplicates) and how many were left out. */
+    static final class Measured {
+        final List<ClipItem> items = new ArrayList<>();
+        int skipped;
+    }
+
+    /** Reads and measures the sources. File thread only. */
+    static Measured measure(Context app, Sources sources) throws Exception {
+        Measured out = new Measured();
+        List<ClipSources.Source> inputs = sources.read();
+        Map<String, ClipItem> unique = new LinkedHashMap<>();
+        List<File> roots = LocalFolders.roots(app);
+        for (ClipSources.Source source : inputs) {
+            try {
+                if (!source.eligible()) { out.skipped++; continue; }
+                File file = new File(source.path);
+                if (ClipSources.protectedPath(file, roots) || !file.exists()
+                        || (file.isDirectory() && file.listFiles() == null)) { out.skipped++; continue; }
+                ClipItem item = ClipItem.measure(file, source.id);
+                unique.put(item.path().toLowerCase(java.util.Locale.ROOT), item);
+            } catch (Throwable error) { out.skipped++; hookError(error); }
+        }
+        out.items.addAll(unique.values());
+        return out;
     }
 
     public static void preview(View root, Menu menu, long id, boolean hasId, Object current) {
@@ -276,20 +318,9 @@ public final class ClipHooks {
             int skipped = 0;
             List<ClipItem> measured = new ArrayList<>();
             try {
-                List<ClipSources.Source> inputs = sources.read();
-                Map<String, ClipItem> unique = new LinkedHashMap<>();
-                List<File> roots = LocalFolders.roots(app);
-                for (ClipSources.Source source : inputs) {
-                    try {
-                        if (!source.eligible()) { skipped++; continue; }
-                        File file = new File(source.path);
-                        if (ClipSources.protectedPath(file, roots) || !file.exists()
-                                || (file.isDirectory() && file.listFiles() == null)) { skipped++; continue; }
-                        ClipItem item = ClipItem.measure(file, source.id);
-                        unique.put(item.path().toLowerCase(java.util.Locale.ROOT), item);
-                    } catch (Throwable error) { skipped++; hookError(error); }
-                }
-                measured.addAll(unique.values());
+                Measured found = measure(app, sources);
+                skipped += found.skipped;
+                measured.addAll(found.items);
                 // An all-skipped request must not destroy the previous clipboard.
                 if (!measured.isEmpty()) {
                     if (add) {

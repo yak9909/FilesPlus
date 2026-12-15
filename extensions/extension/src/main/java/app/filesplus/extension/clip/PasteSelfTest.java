@@ -284,7 +284,7 @@ public final class PasteSelfTest {
         Report r = new Report();
         File tmp = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                 ".filesplus-test-" + System.currentTimeMillis());
-        String savedLast = DestinationHistory.rawLast();
+        String[] savedHistory = DestinationHistory.rawState();
         Map<String, ?> savedClipboard = new HashMap<>(context.getSharedPreferences(
                 "filesplus_clipboard", Context.MODE_PRIVATE).getAll());
         Clipboard.useStoreForTest("filesplus_clipboard_selftest");
@@ -305,14 +305,15 @@ public final class PasteSelfTest {
             r.check("unexpected exception", false, t.toString());
         } finally {
             try {
-                DestinationHistory.restoreRawLast(savedLast);
+                DestinationHistory.restoreRawState(savedHistory);
             } finally {
                 Clipboard.useStoreForTest(null);
                 Clipboard.dropStore(context, "filesplus_clipboard_selftest");
                 cleanUp(context, tmp);
             }
         }
-        r.check("self test: real last folder unchanged", Objects.equals(savedLast, DestinationHistory.rawLast()), null);
+        r.check("self test: real destination history unchanged",
+                java.util.Arrays.equals(savedHistory, DestinationHistory.rawState()), null);
         r.check("self test: real clipboard unchanged", savedClipboard.equals(context.getSharedPreferences(
                 "filesplus_clipboard", Context.MODE_PRIVATE).getAll()), null);
         return r.finish();

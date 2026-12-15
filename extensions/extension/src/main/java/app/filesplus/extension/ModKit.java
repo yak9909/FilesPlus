@@ -18,6 +18,9 @@ public final class ModKit {
             if (appContext != null) return;
             appContext = context.getApplicationContext();
             CrashLog.install(appContext);
+            if (appContext instanceof Application) {
+                app.filesplus.extension.ui.ForegroundActivity.install((Application) appContext);
+            }
             DiagLog.i("init", "ModKit initialized");
             // A secondary app process must not treat the main process's active parts as stale.
             if (Application.getProcessName().equals(appContext.getApplicationInfo().processName)) {
