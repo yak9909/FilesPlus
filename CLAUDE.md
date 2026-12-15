@@ -12,7 +12,7 @@ Talk to the user in Japanese.
 ## Repository / release
 - GitHub: https://github.com/yak9909/FilesPlus (public). Use `gh` for GitHub operations (account `yak9909`).
 - Work on `dev`; merge `dev` → `main` for stable (no squash).
-- **Pushing `dev` needs no user confirmation** (user, 2026-11-23), even when `feat:`/`fix:` commits make a release. Push after a task is reviewed, committed and merged. Merging into `main` (stable) is still the user's call. Semantic commits: `feat:` / `fix:` create releases (CI `release.yml`), `chore:` does not.
+- **Pushing `dev` needs no user confirmation** (user, 2026-11-23), even when `feat:`/`fix:` commits make a release. Push after a task is reviewed, committed and merged. **Merging `dev` into `main` (stable) is Claude's call (user, 2026-12-15)**: merge when a feature/stage is finished, emulator-verified (ART 0) and the final review has no open Critical/Important; on-device checks are batched later by the user and do not block it. Exception (Claude's ruling 2026-12-15): the **first** stable release (main is still the initial commit) waits until the user's on-device batch check has passed once, because dev.19/20 once crashed only on the phone. Semantic commits: `feat:` / `fix:` create releases (CI `release.yml`), `chore:` does not.
 - Never hand-edit generated files: `patches-list.json`, `patches-bundle.json`, `CHANGELOG.md`.
 - Build: `./gradlew buildAndroid` → `patches/build/libs/patches-*.mpp` (needs JDK 21: `C:\Program Files\Java\jdk-21.0.3`; jdk-26 breaks tools; Android SDK; GitHub token with `read:packages`).
 
