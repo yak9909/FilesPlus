@@ -61,6 +61,19 @@ public final class TrashStore {
         return fs.child(fs.child(volumeRoot, ".FilesPlus"), "trash");
     }
 
+    /**
+     * Whether a path below its volume root ({@code relative}, no leading slash) is the trash folder or something in
+     * it whose own names do not start with a dot. The storage browser hides every path containing "/.", so without
+     * this the trash looks empty while "Show hidden files" is off.
+     */
+    public static boolean shownInTrash(String relative) {
+        String base = ".FilesPlus/trash";
+        if (relative == null || !relative.startsWith(base)) return false;
+        String rest = relative.substring(base.length());
+        if (rest.isEmpty()) return true;
+        return rest.startsWith("/") && !rest.contains("/.");
+    }
+
     /** The operation folders of the volume's trash, by name. Empty when there is no trash folder. */
     public static List<Entry> list(Fs fs, String volumeRoot) throws IOException {
         String root = trashRoot(fs, volumeRoot);

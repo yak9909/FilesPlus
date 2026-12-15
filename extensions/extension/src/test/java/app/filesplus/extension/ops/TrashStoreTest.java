@@ -181,6 +181,19 @@ public final class TrashStoreTest {
     public static void main(String[] args) throws Exception {
         long now = 1_800_000_000_000L;
 
+        // ---- shown although hidden (the app hides any path with "/.") ----
+        check("shown: the trash folder", TrashStore.shownInTrash(".FilesPlus/trash"));
+        check("shown: an op folder", TrashStore.shownInTrash(".FilesPlus/trash/ab12"));
+        check("shown: deep inside an op folder", TrashStore.shownInTrash(".FilesPlus/trash/ab12/Fold/x.jpg"));
+        check("shown: not .FilesPlus itself", !TrashStore.shownInTrash(".FilesPlus"));
+        check("shown: not other .FilesPlus folders", !TrashStore.shownInTrash(".FilesPlus/journal"));
+        check("shown: not a prefix look-alike", !TrashStore.shownInTrash(".FilesPlus/trashX/a"));
+        check("shown: a dot-name inside the trash stays hidden", !TrashStore.shownInTrash(".FilesPlus/trash/ab12/.nomedia"));
+        check("shown: a dot-folder inside the trash stays hidden", !TrashStore.shownInTrash(".FilesPlus/trash/ab12/F/.thumbs/a"));
+        check("shown: other case is not ours", !TrashStore.shownInTrash(".filesplus/trash/ab12"));
+        check("shown: not below a hidden parent", !TrashStore.shownInTrash(".x/.FilesPlus/trash/a"));
+        check("shown: null and empty", !TrashStore.shownInTrash(null) && !TrashStore.shownInTrash(""));
+
         // ---- list ----
         MemFs fs = fixture(now);
         fs.dir(TRASH + "/op3");                                   // no manifest

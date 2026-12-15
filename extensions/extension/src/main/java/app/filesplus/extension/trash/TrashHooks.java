@@ -13,6 +13,7 @@ import android.widget.Toast;
 import app.filesplus.extension.DiagLog;
 import app.filesplus.extension.ModKit;
 import app.filesplus.extension.foldertabs.TabMove;
+import app.filesplus.extension.ops.TrashStore;
 import app.filesplus.extension.settings.SettingsPages;
 import app.filesplus.extension.ui.ForegroundActivity;
 import app.filesplus.extension.ui.OriginalScreens;
@@ -83,6 +84,22 @@ public final class TrashHooks {
         if (rel == null || rel[1].isEmpty()) return false;
         String top = rel[1].split("/", 2)[0];
         return top.toLowerCase(Locale.ROOT).equals(".filesplus");
+    }
+
+    /**
+     * Replaces {@code path.contains("/.")} in the storage browser's "is hidden" test for file-system entries, so the
+     * FilesPlus trash can be browsed while "Show hidden files" is off. Everything else keeps the app's answer.
+     */
+    public static boolean hiddenPathContains(String path, CharSequence needle) {
+        boolean hidden = path.contains(needle);
+        try {
+            if (!hidden || !installed() || !path.contains("/.FilesPlus/trash")) return hidden;
+            String[] rel = relative(path);
+            return rel == null || !TrashStore.shownInTrash(rel[1]);
+        } catch (Throwable t) {
+            hookError(t);
+            return hidden;
+        }
     }
 
     /** {root, opId} when {@code path} is an operation folder of a trash or below one; else null. */
