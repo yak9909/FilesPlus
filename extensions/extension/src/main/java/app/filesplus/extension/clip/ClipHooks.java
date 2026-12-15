@@ -87,6 +87,9 @@ public final class ClipHooks {
 
     static void work(Runnable task) { WORKER.execute(task); }
 
+    /** Diagnostics line for "Send to…" (counts since the process started). Main thread. */
+    public static String sendSummary(boolean japanese) { return SendTo.summary(japanese); }
+
     public static String previewPagePath(Object entry) {
         try {
             if (!installed()) return null;

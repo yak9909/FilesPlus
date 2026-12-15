@@ -30,6 +30,7 @@ import app.filesplus.extension.browse.StorageGridColumns;
 import app.filesplus.extension.browse.ViewSwitch;
 import app.filesplus.extension.clip.PasteSelfTest;
 import app.filesplus.extension.clip.Clipboard;
+import app.filesplus.extension.move.DestinationHistory;
 import app.filesplus.extension.move.OperationJournal;
 import app.filesplus.extension.smb.*;
 import app.filesplus.extension.ui.OriginalScreens;
@@ -270,6 +271,34 @@ public final class SettingsPages {
                     app.filesplus.extension.clip.ClipHooks.pasteSettingChanged();
                 })));
         bridge.addTo(screen, pref);
+        sendHistory();
+    }
+
+    /** "Clear send-to history" (DESIGN §5.13): asks first, like deleting an SMB connection. */
+    private void sendHistory() {
+        String title = tr("送り先の履歴を消す", "Clear send-to history");
+        Object[] row = new Object[1];
+        row[0] = row(screen, title, historyCount(), () -> {
+            int count = DestinationHistory.size();
+            if (count == 0) return;
+            Dialog dialog = bridge.dialog(activity, title,
+                    reportView(tr("最近の送り先 " + count + " 件を消します。",
+                            "Forget " + count + (count == 1 ? " recent folder?" : " recent folders?"))),
+                    tr("消す", "Clear"), tr("キャンセル", "Cancel"));
+            dialog.show();
+            View button = dialog.findViewById(android.R.id.button1);
+            if (button == null) { dialog.dismiss(); throw new IllegalStateException("Clear button missing"); }
+            button.setOnClickListener(v -> safely(() -> {
+                dialog.dismiss();
+                DestinationHistory.clear();
+                bridge.setSummary(row[0], historyCount());
+            }));
+        });
+    }
+
+    private String historyCount() {
+        int count = DestinationHistory.size();
+        return tr(count + " 件", count + (count == 1 ? " folder" : " folders"));
     }
 
     private void viewSwitch() {
@@ -524,6 +553,11 @@ public final class SettingsPages {
         Clipboard.State clip = Clipboard.get(activity);
         row(screen, tr("クリップボード", "Clipboard"),
                 clip.isEmpty() ? tr("空", "Empty") : clip.mode.name() + " (" + clip.items.size() + ")", null);
+        java.io.File lastFolder = DestinationHistory.last();
+        row(screen, tr("送る", "Send to"), tr("履歴 " + DestinationHistory.size() + " 件、先頭 ",
+                        DestinationHistory.size() + " in history, first ")
+                + (lastFolder == null ? "-" : lastFolder.getPath()) + tr("、", ", ")
+                + app.filesplus.extension.clip.ClipHooks.sendSummary(japanese), null);
         row(screen, tr("プレビューの長押しフック", "Preview long-press hook"),
                 PreviewHooks.longPressInstalled() ? tr("適用済み", "Installed") : tr("未適用", "Not installed"),
                 null);
