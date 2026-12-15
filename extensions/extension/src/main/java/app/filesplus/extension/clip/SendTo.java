@@ -61,7 +61,18 @@ final class SendTo {
         Request request = new Request(++nextToken, selection ? weakHost : null);
         sending = request;
         Clipboard.notifyListeners();
-        TabMove.fileExecutor().execute(() -> {
+        try {
+            TabMove.fileExecutor().execute(() -> measureAndChoose(app, sources, request, weakHost, ja));
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "send-to could not start", t);
+            toast(app, ja ? "送れませんでした" : "Could not send");
+            done(request, null);
+        }
+    }
+
+    /** File thread: measures the items and reads the history, then shows the choices on the main thread. */
+    private static void measureAndChoose(Context app, ClipHooks.Sources sources, Request request,
+                                         WeakReference<Activity> weakHost, boolean ja) {
             try {
                 ClipHooks.Measured found = ClipHooks.measure(app, sources);
                 if (found.items.isEmpty()) {
@@ -88,8 +99,14 @@ final class SendTo {
                 }
                 int skipped = found.skipped;
                 MAIN.post(() -> {
-                    if (skipped > 0) toast(app, ja ? skipped + " 件をスキップしました" : skipped + " skipped");
-                    choose(app, request, weakHost, folders, labels, ja);
+                    try {
+                        if (skipped > 0) toast(app, ja ? skipped + " 件をスキップしました" : skipped + " skipped");
+                        choose(app, request, weakHost, folders, labels, ja);
+                    } catch (Throwable t) {
+                        DiagLog.e(AREA, "send-to choices failed", t);
+                        toast(app, ja ? "送れませんでした" : "Could not send");
+                        done(request, null);
+                    }
                 });
             } catch (Throwable t) {
                 DiagLog.e(AREA, "send-to failed", t);
@@ -98,7 +115,6 @@ final class SendTo {
                     done(request, null);
                 });
             }
-        });
     }
 
     /** Main thread: the recent folders plus "Choose another folder…", or the picker when there are none. */
@@ -138,14 +154,18 @@ final class SendTo {
             openPicker(host, request);
             return;
         }
-        // Cancel, back, rotation and a destroyed Activity all end the request; a chosen row keeps it until the move ends.
-        dialog.setOnDismissListener(d -> { if (!request.chosen) done(request, null); });
-        dialog.show();
         // A destroyed Activity (rotation included) removes the window without calling the dismiss listener.
-        ForegroundActivity.whenDestroyed(host, () -> {
+        Runnable onDestroy = () -> {
             if (dialog.isShowing()) dialog.dismiss();
             if (!request.chosen) done(request, null);
+        };
+        // Cancel, back, rotation and a destroyed Activity all end the request; a chosen row keeps it until the move ends.
+        dialog.setOnDismissListener(d -> {
+            ForegroundActivity.forget(host, onDestroy);
+            if (!request.chosen) done(request, null);
         });
+        ForegroundActivity.whenDestroyed(host, onDestroy);
+        dialog.show();
     }
 
     private static void openPicker(Activity host, Request request) {
@@ -182,14 +202,19 @@ final class SendTo {
     private static void send(Context app, Request request, File folder) {
         request.waitingForPicker = false;
         closeSelection(request);
-        ClipHooks.work(() -> {
-            try {
-                MoveQueue.paste(app, request.state, folder, false, result -> done(request, result));
-            } catch (Throwable t) {
-                DiagLog.e(AREA, "send-to paste failed", t);
-                MAIN.post(() -> done(request, null));
-            }
-        });
+        try {
+            ClipHooks.work(() -> {
+                try {
+                    MoveQueue.paste(app, request.state, folder, false, result -> done(request, result));
+                } catch (Throwable t) {
+                    DiagLog.e(AREA, "send-to paste failed", t);
+                    MAIN.post(() -> done(request, null));
+                }
+            });
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "send-to could not queue the move", t);
+            done(request, null);
+        }
     }
 
     private static void done(Request request, MoveQueue.PasteResult result) {
@@ -219,12 +244,19 @@ final class SendTo {
         try {
             Activity host = request.selectionHost == null ? null : request.selectionHost.get();
             if (!alive(host)) return;
-            int id = host.getResources().getIdentifier("action_mode_close_button", "id", host.getPackageName());
-            View close = id == 0 ? null : host.getWindow().getDecorView().findViewById(id);
-            if (close != null && close.isShown()) close.performClick();
+            // After the picker the result can arrive before the browser is visible again: press once it is back.
+            if (ForegroundActivity.current() == host) pressClose(host);
+            else ForegroundActivity.whenResumed(host, () -> pressClose(host));
         } catch (Throwable t) {
             DiagLog.e(AREA, "send-to selection close failed", t);
         }
+    }
+
+    private static void pressClose(Activity host) {
+        if (!alive(host)) return;
+        int id = host.getResources().getIdentifier("action_mode_close_button", "id", host.getPackageName());
+        View close = id == 0 ? null : host.getWindow().getDecorView().findViewById(id);
+        if (close != null && close.isShown()) close.performClick();
     }
 
     private static File canonical(File folder) {
