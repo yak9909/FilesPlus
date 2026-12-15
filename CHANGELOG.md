@@ -1,3 +1,13 @@
+## [1.0.0-dev.44](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.43...v1.0.0-dev.44) (2026-12-15)
+
+### ✨ New Features
+
+* Add the FilesPlus trash with restore, permanent delete and expiry ([2491a00](https://github.com/yak9909/FilesPlus/commit/2491a009aad7a456bc60de0f8045d357f3bbd119))
+
+### 🐛 Bug Fixes
+
+* Keep purging the other expired trash items when one is refused ([410be65](https://github.com/yak9909/FilesPlus/commit/410be65d1320890f621fa7ce3f8607c20d39b523))
+
 ## [1.0.0-dev.43](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.42...v1.0.0-dev.43) (2026-12-15)
 
 ### ✨ New Features
