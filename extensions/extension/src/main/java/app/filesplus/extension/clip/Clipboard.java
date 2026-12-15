@@ -16,6 +16,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -115,7 +116,8 @@ public final class Clipboard {
 
     /**
      * Called when a paste has finished: if the clipboard still is the snapshot the paste used, it is cleared
-     * ({@code remaining} empty) or reduced to {@code remaining}. A clipboard that changed meanwhile is left alone.
+     * ({@code remaining} empty) or reduced to {@code remaining}. A cut clipboard that changed meanwhile (an "Add"
+     * while the paste ran) only loses the items this paste moved; any other clipboard is left alone.
      */
     public static void finishCut(Context context, State used, List<ClipItem> remaining) {
         boolean changed = false;
@@ -128,6 +130,22 @@ public final class Clipboard {
                     write(context, Mode.CUT, remaining, current.createdAt);
                 }
                 changed = true;
+            } else if (used.mode == Mode.CUT && current.canAdd(Mode.CUT) && current.createdAt > used.createdAt) {
+                Set<String> moved = new HashSet<>();
+                for (ClipItem item : used.items) moved.add(item.path().toLowerCase(Locale.ROOT));
+                for (ClipItem item : remaining) moved.remove(item.path().toLowerCase(Locale.ROOT));
+                List<ClipItem> kept = new ArrayList<>();
+                for (ClipItem item : current.items) {
+                    if (!moved.contains(item.path().toLowerCase(Locale.ROOT))) kept.add(item);
+                }
+                if (kept.size() != current.items.size()) {
+                    if (kept.isEmpty()) {
+                        prefs(context).edit().remove(KEY_MODE).remove(KEY_CREATED).remove(KEY_ITEMS).apply();
+                    } else {
+                        write(context, Mode.CUT, kept, current.createdAt);
+                    }
+                    changed = true;
+                }
             }
         }
         if (changed) notifyListeners();

@@ -104,6 +104,10 @@ public final class MoveQueue {
         Journal.Job record;
         /** Set while the immediate part runs in the foreground service. */
         volatile JobProgress progress;
+        /** The JobGate entry of an admitted large paste, forgotten again when it is refused or cancelled. */
+        String gateKind;
+        List<String> gateSources;
+        String gateDestination;
 
         PasteJob(Clipboard.State state, PasteCallback callback) {
             this.state = state;
@@ -459,6 +463,11 @@ public final class MoveQueue {
                 reportPaste(context, paste);
                 return;
             }
+            if (large) {
+                paste.gateKind = "paste-" + paste.state.mode;
+                paste.gateSources = presentPaths;
+                paste.gateDestination = dest.getPath();
+            }
             paste.record = OperationJournal.begin(context, dest, presentPaths, paste.state.mode == Clipboard.Mode.COPY,
                     PasteRules.maxEntries() + 1);
             // Bytes that are copied (not renamed) must fit with 64 MB to spare before anything starts (§10.8).
@@ -528,8 +537,11 @@ public final class MoveQueue {
                 try {
                     run(new Job(batch, 0, null, paths)); // Already on the file thread.
                 } finally {
-                    // Held items run later without the service (the page they play on must be left first).
-                    if (paste.progress != null) OpService.end(context, paste.progress);
+                    // Held items run later without the service (the page they play on must be left first), and
+                    // without its cancel: a held item whose media id is 0 also runs as job id 0.
+                    JobProgress progress = paste.progress;
+                    paste.progress = null;
+                    if (progress != null) OpService.end(context, progress);
                 }
             }
         } catch (Throwable t) {
@@ -567,6 +579,11 @@ public final class MoveQueue {
                 DiagLog.e(AREA, "paste accepted callback failed", t);
             }
         });
+    }
+
+    /** The gate only stops a duplicate of a job that went ahead: a refused or cancelled one may be retried at once. */
+    private static void forgetGate(PasteJob paste) {
+        if (paste.gateKind != null) GATE.forget(paste.gateKind, paste.gateSources, paste.gateDestination);
     }
 
     private static void release(List<?> paths) {
@@ -630,6 +647,10 @@ public final class MoveQueue {
     /** Toast with the full destination path and the counts, then the callback on the main thread. */
     private static void reportPaste(Context context, PasteJob paste) {
         PasteResult result = paste.result;
+        if (result.refused != null || (result.moveDetails != null
+                && result.moveDetails.reasons.contains(VerifiedCopy.Reason.CANCELLED))) {
+            forgetGate(paste);
+        }
         if (context != null) {
             toast(context, result.refused == PasteRules.Reason.NO_SPACE && result.missingBytes > 0
                     ? PasteRules.noSpaceMessage(context, result.missingBytes)

@@ -402,6 +402,16 @@ public final class PasteSelfTest {
         got = Clipboard.get(context);
         r.check("clipboard: add keeps one copy of equal paths", got.items.size() == 3
                 && got.items.get(2).isDir() && got.items.get(2).mediaId() == 7, got.items.size() + " item(s)");
+        // S6: an Add while a cut paste runs; the finished paste moved clip1, clip2 stayed (failed).
+        Clipboard.replace(context, Mode.CUT, Arrays.asList(item(f1), item(f2)));
+        Clipboard.State pasted = Clipboard.get(context);
+        File f4 = write(new File(base, "clip4.txt"), "4");
+        Clipboard.add(context, Mode.CUT, Collections.singletonList(item(f4)));
+        Clipboard.finishCut(context, pasted, Collections.singletonList(item(f2)));
+        got = Clipboard.get(context);
+        r.check("clipboard: an Add during a cut paste keeps the added and remaining items, not the moved ones",
+                got.mode == Mode.CUT && got.items.size() == 2 && got.items.get(0).path().equals(f2.getPath())
+                        && got.items.get(1).path().equals(f4.getPath()), got.items.size() + " item(s)");
         Clipboard.replace(context, Mode.CUT, Collections.singletonList(item(f1)));
         r.check("clipboard: cut replaces the contents", Clipboard.get(context).items.size() == 1, null);
         SharedPreferences prefs = context.getSharedPreferences("filesplus_clipboard_selftest", Context.MODE_PRIVATE);

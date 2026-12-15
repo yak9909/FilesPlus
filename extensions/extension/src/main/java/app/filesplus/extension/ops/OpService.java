@@ -99,6 +99,16 @@ public final class OpService extends Service {
                 DiagLog.e(AREA, "stopSelf failed", t);
             }
         }
+        // update() may have posted the notification after the service was already gone (time limit, a killed
+        // service): remove it unless a new job took the notification in the meantime.
+        try {
+            boolean idle;
+            synchronized (LOCK) { idle = current == null; }
+            NotificationManager manager = app.getSystemService(NotificationManager.class);
+            if (idle && manager != null) manager.cancel(NOTIFICATION_ID);
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "notification cancel failed", t);
+        }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {

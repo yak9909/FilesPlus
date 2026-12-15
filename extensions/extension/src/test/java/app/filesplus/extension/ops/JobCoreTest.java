@@ -20,6 +20,12 @@ public final class JobCoreTest {
         eq("after the window", gate.admit("paste-cut", Arrays.asList("/a/x", "/a/y"), "/b", t + JobGate.WINDOW_MS + 1), true);
         eq("window restarts after a new admit",
                 gate.admit("paste-cut", Arrays.asList("/a/x", "/a/y"), "/b", t + JobGate.WINDOW_MS + 2), false);
+        gate.forget("paste-cut", Arrays.asList("/A/Y", "/a/x"), "/B");
+        eq("forgotten job may run again at once",
+                gate.admit("paste-cut", Arrays.asList("/a/x", "/a/y"), "/b", t + JobGate.WINDOW_MS + 3), true);
+        gate.forget("paste-copy", Arrays.asList("/never"), "/b");
+        eq("forgetting an unknown job changes nothing",
+                gate.admit("paste-copy", Arrays.asList("/a/x", "/a/y"), "/b", t + 7_000), false);
 
         JobProgress items = new JobProgress(10, 0);
         items.itemDone();

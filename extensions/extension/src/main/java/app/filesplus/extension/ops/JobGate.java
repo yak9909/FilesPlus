@@ -28,6 +28,11 @@ public final class JobGate {
         return true;
     }
 
+    /** Drops an admitted job that was refused or cancelled, so the user can retry it at once. */
+    public synchronized void forget(String kind, Collection<String> sources, String destination) {
+        recent.remove(key(kind, sources, destination));
+    }
+
     private static String key(String kind, Collection<String> sources, String destination) {
         List<String> sorted = new ArrayList<>();
         for (String source : sources) sorted.add(lower(source));
