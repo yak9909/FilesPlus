@@ -94,6 +94,21 @@ public final class OperationJournal {
                 removable, parent, items);
     }
 
+    /**
+     * Trash folder ids that an unfinished journal item may still need (its source may sit in that folder, or
+     * recovery may still move it there). Call on the file executor. Throws when the journal cannot be read, so a
+     * caller that deletes trash can stop instead of guessing.
+     */
+    public static Set<String> busyTrashIds(Context context) throws IOException {
+        Set<String> busy = new HashSet<>();
+        for (Journal.Job job : journal(context).read()) {
+            for (Journal.Item item : job.items) {
+                if (!item.phase.terminal() || !job.finished()) busy.add(item.trashId);
+            }
+        }
+        return busy;
+    }
+
     public static void fail(Journal.Item item, String reason) {
         JournalPaste.fail(item, reason, mounted(item));
     }
