@@ -119,6 +119,8 @@ public final class MoveQueue {
         String gateKind;
         List<String> gateSources;
         String gateDestination;
+        /** {@link PasteUndo#begin} of this paste; 0 when it never started. */
+        long undoGeneration;
 
         PasteJob(Clipboard.State state, PasteCallback callback) {
             this.state = state;
@@ -418,7 +420,7 @@ public final class MoveQueue {
                 return;
             }
             // Only the last paste can be undone: a new one ends the chance to undo the one before (DESIGN 5.14).
-            PasteUndo.forgetAll();
+            paste.undoGeneration = PasteUndo.begin();
             Context ctx = context;
             boolean create = createIfMissing;
             List<ClipItem> toPlan = claimed;
@@ -653,8 +655,8 @@ public final class MoveQueue {
             PasteUndo.Record undo = PasteUndo.capture(new LocalFs(), record.id, record.destination,
                     PasteUndo.candidates(record));
             if (undo == null) return;
-            PasteUndo.remember(undo);
-            paste.result.undoToken = undo.token;
+            PasteUndo.remember(undo, paste.undoGeneration);
+            if (PasteUndo.current(undo.token)) paste.result.undoToken = undo.token;
         } catch (Throwable t) {
             DiagLog.e(AREA, "Cannot keep the undo record", t);
         }

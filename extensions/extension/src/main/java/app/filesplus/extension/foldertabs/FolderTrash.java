@@ -106,6 +106,33 @@ public final class FolderTrash {
         return result.trashed;
     }
 
+    /** {@link #mediaPaths} for callers outside this package (read before a rename). */
+    public static List<String> mediaPathsOf(Context context, File folder) {
+        return mediaPaths(context, folder);
+    }
+
+    /**
+     * MediaStore after {@code from} was renamed to {@code to} in place: the old paths drop their rows, the new
+     * ones (the item and, for a folder, the children read before the rename) get rows.
+     */
+    public static void scanRenamed(Context context, File from, File to, List<String> oldChildren) {
+        List<String> all = new ArrayList<>(oldChildren);
+        all.add(from.getPath());
+        all.add(to.getPath());
+        String prefix = from.getPath() + File.separator;
+        for (String child : oldChildren) {
+            if (child.startsWith(prefix)) all.add(to.getPath() + File.separator + child.substring(prefix.length()));
+        }
+        try {
+            for (int i = 0; i < all.size(); i += 500) {
+                List<String> part = all.subList(i, Math.min(all.size(), i + 500));
+                MediaScannerConnection.scanFile(context, part.toArray(new String[0]), null, null);
+            }
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "Media scan after rename failed: " + to, t);
+        }
+    }
+
     /** Files and bytes below {@code folder}, without following links. */
     private static long[] census(java.nio.file.Path folder) throws IOException {
         long[] count = new long[2];

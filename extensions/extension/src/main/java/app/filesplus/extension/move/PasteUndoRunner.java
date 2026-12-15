@@ -7,12 +7,15 @@ import android.os.Looper;
 import app.filesplus.extension.DiagLog;
 import app.filesplus.extension.foldertabs.FolderTrash;
 import app.filesplus.extension.foldertabs.TabMove;
+import app.filesplus.extension.ops.Fs;
 import app.filesplus.extension.ops.LocalFs;
 import app.filesplus.extension.ops.PasteUndo;
 import app.filesplus.extension.trash.TrashActions;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.function.Consumer;
 
 /**
@@ -62,11 +65,22 @@ public final class PasteUndoRunner {
                 switch (entry.kind) {
                     case RENAME: {
                         File original = new File(entry.source);
-                        boolean clash = FS.lstat(original.getPath()) != null;
-                        TabMove.Result result = TabMove.move(app, Collections.singletonList(entry.target),
-                                original.getParentFile());
+                        File parent = original.getParentFile();
+                        TabMove.Result result = TabMove.move(app, Collections.singletonList(entry.target), parent);
                         if (result.moved != 1) throw new IllegalStateException("Move back failed: " + entry.target);
-                        if (clash) renamed++;
+                        // The move keeps the item's current name, which is "name (1)" when the paste had to rename it.
+                        String arrived = PasteUndo.arrived(FS, parent.getPath(), new File(entry.target).getName(),
+                                entry.targetStat);
+                        String now = arrived;
+                        if (arrived != null && !arrived.equals(original.getPath())) {
+                            List<String> children = entry.targetStat.type == Fs.Type.DIRECTORY
+                                    ? FolderTrash.mediaPathsOf(app, new File(arrived)) : new ArrayList<>();
+                            now = PasteUndo.restoreName(FS, arrived, original.getPath());
+                            if (!now.equals(arrived)) {
+                                FolderTrash.scanRenamed(app, new File(arrived), new File(now), children);
+                            }
+                        }
+                        if (now == null || !now.equals(original.getPath())) renamed++;
                         break;
                     }
                     case COPY_MOVE: {

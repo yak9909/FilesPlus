@@ -114,7 +114,17 @@ public final class TrashStoreTest {
             return result;
         }
         @Override public long freeSpace(String folder) { return Long.MAX_VALUE; }
-        @Override public void rename(String from, String to) throws IOException { throw new IOException("not used"); }
+        @Override public void rename(String from, String to) throws IOException {
+            if (!nodes.containsKey(from) || nodes.containsKey(to)) throw new IOException("rename " + from + " -> " + to);
+            Map<String, Node> moved = new TreeMap<>();
+            for (Map.Entry<String, Node> e : nodes.entrySet()) {
+                String path = e.getKey();
+                if (path.equals(from)) moved.put(to, e.getValue());
+                else if (path.startsWith(from + "/")) moved.put(to + path.substring(from.length()), e.getValue());
+            }
+            nodes.keySet().removeIf(path -> path.equals(from) || path.startsWith(from + "/"));
+            nodes.putAll(moved);
+        }
         @Override public void syncDirectory(String folder) {}
         @Override public void unlink(String path) throws IOException {
             Node n = nodes.get(path);

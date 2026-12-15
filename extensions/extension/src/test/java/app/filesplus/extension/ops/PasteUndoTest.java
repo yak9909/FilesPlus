@@ -18,6 +18,10 @@ public final class PasteUndoTest {
         folderContentChangeStillReady();
         staleToken();
         forgetOnlyMatching();
+        arrivedFindsRenamedCopy();
+        originalNameRestoredWhenFree();
+        originalNameKeptWhenTaken();
+        newerPasteWins();
         System.out.println(checks + " checks");
         if (failures.isEmpty()) System.out.println("ALL PASS");
         else {
@@ -140,5 +144,53 @@ public final class PasteUndoTest {
         check(PasteUndo.take("a") == null && PasteUndo.current("b"), "take: other token leaves b");
         check(PasteUndo.take("b") == b && !PasteUndo.current("b"), "take: b once");
         check(PasteUndo.take("b") == null, "take: not twice");
+    }
+
+    /** The paste renamed b.txt to "b (1).txt"; the move back found the folder busy again and made "b (1) (1).txt". */
+    private static void arrivedFindsRenamedCopy() throws Exception {
+        TrashStoreTest.MemFs fs = fs();
+        fs.file("/vol/src/b (1).txt", "other");
+        fs.file("/vol/src/b (1) (1).txt", "b");
+        Fs.Stat identity = fs.lstat("/vol/src/b (1) (1).txt");
+        check("/vol/src/b (1) (1).txt".equals(PasteUndo.arrived(fs, "/vol/src", "b (1).txt", identity)),
+                "arrived: renamed on the way back");
+        check(PasteUndo.arrived(fs, "/vol/src", "x.txt", identity) == null, "arrived: not found -> null");
+    }
+
+    private static void originalNameRestoredWhenFree() throws Exception {
+        TrashStoreTest.MemFs fs = fs();
+        fs.file("/vol/src/b (1).txt", "b");
+        fs.dir("/vol/src/F (1)");
+        fs.file("/vol/src/F (1)/f.txt", "f");
+        check("/vol/src/b.txt".equals(PasteUndo.restoreName(fs, "/vol/src/b (1).txt", "/vol/src/b.txt")),
+                "restoreName: file gets its name back");
+        check(fs.has("/vol/src/b.txt") && !fs.has("/vol/src/b (1).txt"), "restoreName: file renamed");
+        check("/vol/src/F".equals(PasteUndo.restoreName(fs, "/vol/src/F (1)", "/vol/src/F")), "restoreName: folder");
+        check(fs.has("/vol/src/F/f.txt"), "restoreName: folder content follows");
+        check("/vol/src/a.txt".equals(PasteUndo.restoreName(fs, "/vol/src/a.txt", "/vol/src/a.txt")),
+                "restoreName: same name untouched");
+    }
+
+    /** The older paste finishes after a newer one started: its record must not come back. */
+    private static void newerPasteWins() {
+        TrashStoreTest.MemFs fs = fs();
+        fs.file("/vol/dst/a.txt", "a");
+        List<PasteUndo.Candidate> one = Arrays.asList(done(PasteUndo.Kind.COPY, "/vol/src/a.txt", "/vol/dst/a.txt"));
+        long older = PasteUndo.begin();
+        long newer = PasteUndo.begin();
+        PasteUndo.remember(PasteUndo.capture(fs, "old", "/vol/dst", one), older);
+        check(!PasteUndo.current("old") && PasteUndo.last() == null, "generation: older record dropped");
+        PasteUndo.remember(PasteUndo.capture(fs, "new", "/vol/dst", one), newer);
+        check(PasteUndo.current("new"), "generation: newest kept");
+        PasteUndo.forgetAll();
+    }
+
+    private static void originalNameKeptWhenTaken() throws Exception {
+        TrashStoreTest.MemFs fs = fs();
+        fs.file("/vol/src/b.txt", "new");
+        fs.file("/vol/src/b (1).txt", "b");
+        check("/vol/src/b (1).txt".equals(PasteUndo.restoreName(fs, "/vol/src/b (1).txt", "/vol/src/b.txt")),
+                "restoreName: taken -> stays");
+        check(fs.has("/vol/src/b.txt") && fs.has("/vol/src/b (1).txt"), "restoreName: nothing replaced");
     }
 }

@@ -69,6 +69,7 @@ public final class PasteUndo {
     }
 
     private static Record last;
+    private static long generation;
 
     private PasteUndo() {}
 
@@ -124,6 +125,45 @@ public final class PasteUndo {
             else plan.changed++;
         }
         return plan;
+    }
+
+    /**
+     * Where an item moved back into {@code parent} under the name {@code movedName} landed: that name or the
+     * engine's conflict names "name (n)", whichever holds {@code identity}. Null when none does.
+     */
+    public static String arrived(Fs fs, String parent, String movedName, Fs.Stat identity) throws IOException {
+        boolean folder = identity.type == Fs.Type.DIRECTORY;
+        for (int n = 0; n <= 1000; n++) {
+            String path = fs.child(parent, VerifiedCopy.candidate(movedName, folder, n));
+            Fs.Stat stat = fs.lstat(path);
+            if (stat == null) {
+                if (n > 0) return null; // The engine takes the first free name, so nothing lies beyond a gap.
+                continue;
+            }
+            if (identity.sameFile(stat)) return path;
+        }
+        return null;
+    }
+
+    /**
+     * Gives an item that came back as "name (1)" (the paste renamed it on a clash) its original name again, when
+     * that name is free. Returns the path the item has now.
+     */
+    public static String restoreName(Fs fs, String arrived, String original) throws IOException {
+        if (arrived.equals(original) || fs.lstat(original) != null) return arrived;
+        fs.rename(arrived, original);
+        return original;
+    }
+
+    /** A paste starts: the record before it can no longer be undone. Returns the paste's generation. */
+    public static synchronized long begin() {
+        last = null;
+        return ++generation;
+    }
+
+    /** Keeps the record of the paste of {@code paste} (from {@link #begin}) unless a newer paste has started. */
+    public static synchronized void remember(Record record, long paste) {
+        if (paste == generation) last = record;
     }
 
     public static synchronized void remember(Record record) { last = record; }
