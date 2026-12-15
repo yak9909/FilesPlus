@@ -10,6 +10,7 @@ import android.system.Os;
 import android.system.OsConstants;
 
 import app.filesplus.extension.DiagLog;
+import app.filesplus.extension.browse.LocalFolders;
 import app.filesplus.extension.ops.Fs;
 import app.filesplus.extension.ops.LocalFs;
 import app.filesplus.extension.ops.VerifiedCopy;
@@ -36,7 +37,7 @@ import java.util.TimeZone;
  * FilesPlus trash (DESIGN section 10.6): a file or folder moves with one same-volume rename to
  * {@code <volume root>/.FilesPlus/trash/<opId>/}. Its manifest records the original and trash paths.
  */
-final class FolderTrash {
+public final class FolderTrash {
     private static final String AREA = "foldertabs";
     private static final Uri FILES = MediaStore.Files.getContentUri("external");
     static final long RETENTION_MS = 30L * 24 * 60 * 60 * 1000;
@@ -79,6 +80,50 @@ final class FolderTrash {
     static Result moveToTrash(File folder, File volumeRoot, long fileCount, long totalBytes, String opId,
                               VerifiedFolderMove.SourceCheck check) throws IOException {
         return moveToTrash(folder, volumeRoot, fileCount, totalBytes, opId, null, check);
+    }
+
+    /**
+     * Moves what a paste put at {@code target} into the FilesPlus trash of its volume, for "undo" (DESIGN 5.14).
+     * A file must still be {@code expected} (identity, size, time); a folder must keep its identity. Updates
+     * MediaStore like the folder delete. Blocking: call it on {@link TabMove#fileExecutor()} only.
+     */
+    public static File trashForUndo(Context context, File target, Fs.Stat expected) throws IOException {
+        File volume = LocalFolders.volumeRoot(context, target);
+        if (volume == null) throw new IOException("No storage volume for " + target);
+        LocalFs fs = new LocalFs();
+        Result result;
+        if (expected.type == Fs.Type.DIRECTORY) {
+            long[] census = census(target.toPath());
+            List<String> mediaPaths = mediaPaths(context, target);
+            result = moveToTrash(target, volume, census[0], census[1], null, null, () -> {
+                if (!expected.sameFile(fs.lstat(target.getPath()))) throw new Fs.SourceChanged(target.getPath());
+            });
+            refreshMediaStore(context, target, mediaPaths, result.trashed);
+        } else {
+            result = moveToTrash(target, volume, 1, expected.size, null, expected, null);
+            refreshMediaStore(context, target, new ArrayList<>(), result.trashed);
+        }
+        return result.trashed;
+    }
+
+    /** Files and bytes below {@code folder}, without following links. */
+    private static long[] census(java.nio.file.Path folder) throws IOException {
+        long[] count = new long[2];
+        try (java.util.stream.Stream<java.nio.file.Path> walk = Files.walk(folder)) {
+            walk.forEach(path -> {
+                try {
+                    java.nio.file.attribute.BasicFileAttributes attributes = Files.readAttributes(path,
+                            java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    if (attributes.isRegularFile()) {
+                        count[0]++;
+                        count[1] += attributes.size();
+                    }
+                } catch (IOException ignored) {
+                    // Counts are only shown in the trash; a vanished entry is not counted.
+                }
+            });
+        }
+        return count;
     }
 
     private static Result moveToTrash(File source, File volumeRoot, long fileCount, long totalBytes,

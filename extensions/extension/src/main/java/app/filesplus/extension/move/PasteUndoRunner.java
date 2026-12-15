@@ -1,0 +1,125 @@
+package app.filesplus.extension.move;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+
+import app.filesplus.extension.DiagLog;
+import app.filesplus.extension.foldertabs.FolderTrash;
+import app.filesplus.extension.foldertabs.TabMove;
+import app.filesplus.extension.ops.LocalFs;
+import app.filesplus.extension.ops.PasteUndo;
+import app.filesplus.extension.trash.TrashActions;
+
+import java.io.File;
+import java.util.Collections;
+import java.util.function.Consumer;
+
+/**
+ * Undoes the last paste or send (DESIGN 5.14) with the existing paths only: a journaled move back for a
+ * same-volume cut, the trash restore for a cross-volume cut's source, and the FilesPlus trash for copies.
+ */
+public final class PasteUndoRunner {
+    private static final String AREA = "undo";
+    private static final LocalFs FS = new LocalFs();
+
+    private PasteUndoRunner() {}
+
+    /** True when {@code token} names the paste that can still be undone. */
+    public static boolean available(String token) {
+        return token != null && PasteUndo.current(token);
+    }
+
+    /** Undoes the paste {@code token} once. {@code done} gets the toast text on the main thread. */
+    public static void undo(Context app, String token, Consumer<String> done) {
+        boolean ja = japanese(app);
+        if (!available(token) || MoveQueue.pasting()) {
+            main(done, ja ? "もう元に戻せません" : "Can no longer undo");
+            return;
+        }
+        TabMove.fileExecutor().execute(() -> {
+            String text;
+            try {
+                text = run(app, token, ja);
+            } catch (Throwable t) {
+                DiagLog.e(AREA, "Undo failed", t);
+                text = ja ? "元に戻せませんでした" : "Could not undo";
+            }
+            main(done, text);
+        });
+    }
+
+    private static String run(Context app, String token, boolean ja) {
+        if (MoveQueue.pasting()) return ja ? "もう元に戻せません" : "Can no longer undo";
+        PasteUndo.Record record = PasteUndo.take(token);
+        if (record == null) return ja ? "もう元に戻せません" : "Can no longer undo";
+        PasteUndo.Plan plan = PasteUndo.plan(FS, record);
+        int undone = 0;
+        int renamed = 0;
+        int failed = plan.changed;
+        for (PasteUndo.Entry entry : plan.ready) {
+            try {
+                switch (entry.kind) {
+                    case RENAME: {
+                        File original = new File(entry.source);
+                        boolean clash = FS.lstat(original.getPath()) != null;
+                        TabMove.Result result = TabMove.move(app, Collections.singletonList(entry.target),
+                                original.getParentFile());
+                        if (result.moved != 1) throw new IllegalStateException("Move back failed: " + entry.target);
+                        if (clash) renamed++;
+                        break;
+                    }
+                    case COPY_MOVE: {
+                        TrashActions.Restored restored = TrashActions.restoreNow(app, new File(entry.sourceVolume),
+                                Collections.singletonList(entry.trashOpId));
+                        // The copy goes only when its source is back: never leave neither of them in place.
+                        if (restored.restored.size() != 1) {
+                            throw new IllegalStateException("Source not restored: " + entry.trashOpId);
+                        }
+                        renamed += restored.renamed;
+                        FolderTrash.trashForUndo(app, new File(entry.target), entry.targetStat);
+                        break;
+                    }
+                    case COPY:
+                        FolderTrash.trashForUndo(app, new File(entry.target), entry.targetStat);
+                        break;
+                }
+                undone++;
+                DiagLog.i(AREA, "Undid " + entry.kind + " " + entry.source + " <- " + entry.target);
+            } catch (Throwable t) {
+                failed++;
+                DiagLog.e(AREA, "Cannot undo " + entry.kind + " " + entry.target, t);
+            }
+        }
+        return text(ja, undone, renamed, failed);
+    }
+
+    static String text(boolean ja, int undone, int renamed, int failed) {
+        StringBuilder sb = new StringBuilder();
+        if (undone > 0) {
+            sb.append(ja ? undone + " 件を元に戻しました" : "Undid " + undone + (undone == 1 ? " item" : " items"));
+            if (renamed > 0) sb.append(ja ? "（" + renamed + " 件は名前を変えました）" : " (" + renamed + " renamed)");
+        }
+        if (failed > 0) {
+            if (sb.length() > 0) sb.append(ja ? "。" : ". ");
+            sb.append(ja ? failed + " 件は元に戻せませんでした" : failed + (failed == 1 ? " item" : " items")
+                    + " could not be undone");
+        }
+        if (sb.length() == 0) sb.append(ja ? "元に戻すものがありませんでした" : "Nothing to undo");
+        return sb.toString();
+    }
+
+    private static boolean japanese(Context context) {
+        return "ja".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage());
+    }
+
+    private static void main(Consumer<String> done, String text) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                done.accept(text);
+            } catch (Throwable t) {
+                DiagLog.e(AREA, "Undo callback failed", t);
+            }
+        });
+    }
+}

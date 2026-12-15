@@ -18,7 +18,9 @@ import app.filesplus.extension.ops.JobGate;
 import app.filesplus.extension.ops.JobProgress;
 import app.filesplus.extension.ops.JobSize;
 import app.filesplus.extension.ops.Journal;
+import app.filesplus.extension.ops.LocalFs;
 import app.filesplus.extension.ops.OpService;
+import app.filesplus.extension.ops.PasteUndo;
 import app.filesplus.extension.ops.VerifiedCopy;
 import app.filesplus.extension.ops.VerifiedFolderMove;
 
@@ -57,6 +59,13 @@ public final class MoveQueue {
     /** Sources (lower case) of unfinished paste jobs: the same source is never in two jobs (DESIGN 10.8). */
     private static final Set<String> inFlight = new HashSet<>();
 
+    /** True while any paste or send is still running (its sources are claimed). */
+    public static boolean pasting() {
+        synchronized (LOCK) {
+            return !inFlight.isEmpty();
+        }
+    }
+
     private MoveQueue() {}
 
     /** Called once on the main thread when every job of one enqueue call has finished (moved, skipped or failed). */
@@ -90,6 +99,8 @@ public final class MoveQueue {
         public int held;
         /** With {@link PasteRules.Reason#NO_SPACE}: bytes still missing. */
         public long missingBytes;
+        /** Non-null when this paste can be undone (DESIGN 5.14): the token for {@link PasteUndoRunner#undo}. */
+        public String undoToken;
         private TabMove.Result moveDetails;
     }
 
@@ -406,6 +417,8 @@ public final class MoveQueue {
                 reportPaste(context, paste);
                 return;
             }
+            // Only the last paste can be undone: a new one ends the chance to undo the one before (DESIGN 5.14).
+            PasteUndo.forgetAll();
             Context ctx = context;
             boolean create = createIfMissing;
             List<ClipItem> toPlan = claimed;
@@ -614,6 +627,7 @@ public final class MoveQueue {
             result.failed = moves.failed;
             result.moveDetails = moves;
             if (moves.moved > 0 || moves.copied > 0) DestinationHistory.record(batch.destination);
+            rememberUndo(paste);
             if (paste.state.mode == Clipboard.Mode.CUT) {
                 List<ClipItem> remaining = new ArrayList<>();
                 if (moves.failed > 0) {
@@ -629,6 +643,21 @@ public final class MoveQueue {
             TabMove.closeJournal(paste.record);
         }
         reportPaste(batch.app, paste);
+    }
+
+    /** Keeps what this paste changed so that it can be undone once (DESIGN 5.14). */
+    private static void rememberUndo(PasteJob paste) {
+        try {
+            Journal.Job record = paste.record;
+            if (record == null) return;
+            PasteUndo.Record undo = PasteUndo.capture(new LocalFs(), record.id, record.destination,
+                    PasteUndo.candidates(record));
+            if (undo == null) return;
+            PasteUndo.remember(undo);
+            paste.result.undoToken = undo.token;
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "Cannot keep the undo record", t);
+        }
     }
 
     /** True when the item still exists at its old place and that place is not the destination folder. */
