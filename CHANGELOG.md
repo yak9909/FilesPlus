@@ -1,3 +1,15 @@
+## [1.0.0-dev.42](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.41...v1.0.0-dev.42) (2026-12-15)
+
+### ✨ New Features
+
+* Clear the send-to history from the settings ([ceee60c](https://github.com/yak9909/FilesPlus/commit/ceee60c6822fe6f2dbae378c743f8f91541164a1))
+* Keep a list of recent paste destinations ([6aea757](https://github.com/yak9909/FilesPlus/commit/6aea7571da0ce4988f63eabc291ef9354a782b88))
+* Send files to a recent folder ([313b28c](https://github.com/yak9909/FilesPlus/commit/313b28c35b7ce924e21e2f1ec090b550096cfe21))
+
+### 🐛 Bug Fixes
+
+* Close the selection mode after a send from the folder picker ([410ce1a](https://github.com/yak9909/FilesPlus/commit/410ce1a82f19401b5afee3de4fae9a9f9a48689c))
+
 ## [1.0.0-dev.41](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.40...v1.0.0-dev.41) (2026-12-11)
 
 ### 🐛 Bug Fixes
