@@ -8,6 +8,7 @@ import org.w3c.dom.Element
 
 private const val SMB_PROVIDER = "app.filesplus.extension.smb.SmbDocumentsProvider"
 private const val SMB_AUTHORITY_SUFFIX = ".smb.documents"
+private const val OP_SERVICE = "app.filesplus.extension.ops.OpService"
 
 private val modKitManifestPatch = resourcePatch {
     execute {
@@ -32,6 +33,19 @@ private val modKitManifestPatch = resourcePatch {
                 filter.appendChild(action)
                 provider.appendChild(filter)
                 application.appendChild(provider)
+            }
+            // Foreground service of long file operations (DESIGN 10.8). The app already declares
+            // FOREGROUND_SERVICE_DATA_SYNC and POST_NOTIFICATIONS.
+            val services = application.getElementsByTagName("service")
+            val hasOpService = (0 until services.length).any {
+                (services.item(it) as Element).getAttribute("android:name") == OP_SERVICE
+            }
+            if (!hasOpService) {
+                val service = manifest.createElement("service")
+                service.setAttribute("android:name", OP_SERVICE)
+                service.setAttribute("android:exported", "false")
+                service.setAttribute("android:foregroundServiceType", "dataSync")
+                application.appendChild(service)
             }
         }
     }
