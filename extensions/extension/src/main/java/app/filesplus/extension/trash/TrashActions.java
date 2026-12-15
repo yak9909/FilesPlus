@@ -99,42 +99,53 @@ public final class TrashActions {
     /** Moves each op's item back to its original place. {@code done} gets the toast text on the main thread. */
     public static void restore(Context app, File root, List<String> opIds, Consumer<String> done) {
         TabMove.fileExecutor().execute(() -> {
-            int restored = 0;
-            int renamed = 0;
-            int failed = 0;
-            try {
-                List<TrashStore.Entry> entries = fresh(root, opIds);
-                failed += opIds.size() - entries.size();
-                for (TrashStore.Entry entry : entries) {
-                    try {
-                        String problem = TrashStore.restoreProblem(entry, root.getPath());
-                        if (problem != null) throw new IOException(problem);
-                        File original = new File(entry.originalPath);
-                        File parent = original.getParentFile();
-                        ensureFolders(root, parent);
-                        boolean clash = FS.lstat(original.getPath()) != null;
-                        TabMove.Result result = TabMove.restoreFromTrash(app, entry.itemPath, parent);
-                        if (result.moved != 1) throw new IOException("Restore did not move " + entry.itemPath);
-                        restored++;
-                        if (clash) renamed++;
-                        try {
-                            TrashStore.finishRestore(FS, entry);
-                        } catch (Throwable t) {
-                            DiagLog.e(AREA, "Restored, but cannot clear " + entry.opDir, t);
-                        }
-                        DiagLog.i(AREA, "Restored " + entry.itemPath + " -> " + parent);
-                    } catch (Throwable t) {
-                        failed++;
-                        DiagLog.e(AREA, "Cannot restore " + entry, t);
-                    }
-                }
-            } catch (Throwable t) {
-                failed = Math.max(failed, opIds.size() - restored);
-                DiagLog.e(AREA, "Cannot read the trash for a restore", t);
-            }
-            String text = TrashText.restored(app, restored, renamed, failed);
+            Restored count = restoreNow(app, root, opIds);
+            String text = TrashText.restored(app, count.restored.size(), count.renamed, count.failed);
             main(() -> done.accept(text));
         });
+    }
+
+    /** What {@link #restoreNow} did: the op ids it restored, how many got a new name, how many failed. */
+    public static final class Restored {
+        public final List<String> restored = new ArrayList<>();
+        public int renamed;
+        public int failed;
+    }
+
+    /** Same as {@link #restore}, blocking: call it on {@link TabMove#fileExecutor()} only. */
+    public static Restored restoreNow(Context app, File root, List<String> opIds) {
+        Restored count = new Restored();
+        try {
+            List<TrashStore.Entry> entries = fresh(root, opIds);
+            count.failed += opIds.size() - entries.size();
+            for (TrashStore.Entry entry : entries) {
+                try {
+                    String problem = TrashStore.restoreProblem(entry, root.getPath());
+                    if (problem != null) throw new IOException(problem);
+                    File original = new File(entry.originalPath);
+                    File parent = original.getParentFile();
+                    ensureFolders(root, parent);
+                    boolean clash = FS.lstat(original.getPath()) != null;
+                    TabMove.Result result = TabMove.restoreFromTrash(app, entry.itemPath, parent);
+                    if (result.moved != 1) throw new IOException("Restore did not move " + entry.itemPath);
+                    count.restored.add(entry.opId);
+                    if (clash) count.renamed++;
+                    try {
+                        TrashStore.finishRestore(FS, entry);
+                    } catch (Throwable t) {
+                        DiagLog.e(AREA, "Restored, but cannot clear " + entry.opDir, t);
+                    }
+                    DiagLog.i(AREA, "Restored " + entry.itemPath + " -> " + parent);
+                } catch (Throwable t) {
+                    count.failed++;
+                    DiagLog.e(AREA, "Cannot restore " + entry, t);
+                }
+            }
+        } catch (Throwable t) {
+            count.failed = Math.max(count.failed, opIds.size() - count.restored.size());
+            DiagLog.e(AREA, "Cannot read the trash for a restore", t);
+        }
+        return count;
     }
 
     /** Creates the missing folders from the volume root down to {@code folder}; stops at anything but a folder. */

@@ -33,6 +33,10 @@ private const val LIST = "Ljava/util/List;"
 private const val POPUP = "Landroid/widget/PopupMenu;"
 private const val MATERIAL_BUTTON = "Lcom/google/android/material/button/MaterialButton;"
 private const val DRAWABLE = "Landroid/graphics/drawable/Drawable;"
+private const val TEXT = "Ljava/lang/CharSequence;"
+private const val CLICK = "Landroid/view/View\$OnClickListener;"
+private const val SNACKBAR_STUB = "${Constants.EXT}ui/NativeSnackbar;"
+private const val NO_PARENT = "No suitable parent found from the given view. Please provide a valid view."
 private val inflateView = listOf("Landroid/view/LayoutInflater;",
     "Landroid/view/ViewGroup;", "Landroid/os/Bundle;")
 
@@ -338,6 +342,56 @@ val clipboardPatch = bytecodePatch(
                 """.trimIndent())
             }
         }
+        // The app's Material Snackbar for "Undo" after a paste (DESIGN 5.14). R8 renamed the class and its methods;
+        // make is the static (View, CharSequence, int) factory with the library's "No suitable parent" message.
+        // A missing match leaves the stubs: they throw and the extension falls back to the toast.
+        runCatching {
+            val makeParams = listOf(VIEW, TEXT, "I")
+            fun Method.isMake() = AccessFlags.STATIC.isSet(accessFlags) &&
+                parameterTypes.map { it.toString() } == makeParams && returnType == definingClass && string(NO_PARENT)
+            val snackbar = classDefBy { cls -> cls.methods.any { it.isMake() } }
+            val make = snackbar.methods.one("Snackbar make") { it.isMake() }
+            val setAction = snackbar.methods.one("Snackbar setAction") {
+                !AccessFlags.STATIC.isSet(it.accessFlags) && it.returnType == "V" &&
+                    it.parameterTypes.map { p -> p.toString() } == listOf(TEXT, CLICK)
+            }
+            val base = classDefBy(snackbar.superclass!!)
+            // The duration getter is the no-argument int method that the snackbar overrides; show() reads it under the
+            // manager's synchronized block (the other locked methods do not).
+            val duration = base.methods.one("Snackbar duration") { m ->
+                !AccessFlags.STATIC.isSet(m.accessFlags) && m.parameterTypes.isEmpty() && m.returnType == "I" &&
+                    snackbar.methods.any { it.name == m.name && it.parameterTypes.isEmpty() && it.returnType == "I" }
+            }
+            val show = base.methods.one("Snackbar show") { m ->
+                !AccessFlags.STATIC.isSet(m.accessFlags) && m.parameterTypes.isEmpty() && m.returnType == "V" &&
+                    m.code().any { it.opcode == Opcode.MONITOR_ENTER } &&
+                    m.calls().any { it.definingClass == base.type && it.name == duration.name &&
+                        it.parameterTypes.isEmpty() && it.returnType == "I" }
+            }
+            val native = mutableClassDefBy(SNACKBAR_STUB)
+            native.methods.single { it.name == "make" && it.parameterTypes.map { p -> p.toString() } == makeParams }.apply {
+                addInstructions(0, """
+                    invoke-static {p0, p1, p2}, $make
+                    move-result-object v0
+                    return-object v0
+                """.trimIndent())
+            }
+            native.methods.single { it.name == "setAction" }.apply {
+                addInstructions(0, """
+                    check-cast p0, ${snackbar.type}
+                    invoke-virtual {p0, p1, p2}, $setAction
+                    return-void
+                """.trimIndent())
+            }
+            native.methods.single { it.name == "show" && it.parameterTypes.map { p -> p.toString() } == listOf(OBJECT) }.apply {
+                addInstructions(0, """
+                    check-cast p0, ${base.type}
+                    invoke-virtual {p0}, $show
+                    return-void
+                """.trimIndent())
+            }
+        }.onFailure { println("Clipboard: no snackbar, undo stays in diagnostics only: $it") }
+
         val hooks = mutableClassDefBy(HOOK)
         hooks.methods.single { it.name == "setPasteIcon" }.apply {
             addInstructions(0, """

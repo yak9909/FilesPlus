@@ -1050,6 +1050,12 @@ interface BrowseSource {                 // 実装: LocalSource（File＋MediaSt
   - 元の場所に同じ名前があれば「name (1)」で戻す（§5.12.5 の戻すと同じ）。移動先で変わった・消えた項目（記録の stat と合わない）は戻さず数える（§10.8）。
   - 結果はトースト（「n 件を元に戻しました」「m 件は戻せませんでした」）。
 - 今回やらないこと: 通知の「元に戻す」ボタン、Mod 設定の「操作の記録」から戻す、ゴミ箱への削除を戻す（ゴミ箱の画面で戻せる）、MediaStore のゴミ箱（§9 #12 が先）。
+- **実装で決めたこと（S7b-1、2026-12-16）**:
+  - fingerprint（Clipboard パッチ）: make = 文字列 "No suitable parent found from the given view…" を持つ static `(View, CharSequence, int)` → 自分のクラス／setAction = 同じクラスの `(CharSequence, View$OnClickListener)V`／show = 親クラスの `()V` で、snackbar が上書きする `()I`（表示時間）を呼び、`monitor-enter` を持つもの。この版ではそれぞれ `qyr.m`・`qyr.n`・`qyo.g`（1 件ずつ一致）。拡張の `ui/NativeSnackbar` の 3 つのスタブを差し替える。
+  - 置き場所: `android.R.id.content` の下でいちばん手前の `androidx.coordinatorlayout.widget.CoordinatorLayout`（R8 で名前が残る）。content に直接出すと、＋ボタンの下に隠れてボタンが Undo の押下を取った（エミュレーターで確認）。
+  - 文言: いつもの貼り付けの文で、完全なパスの代わりにフォルダ名（2 行に収める）。ボタンは元の `undo_action`。
+  - 戻すときに、移動先の項目が今もそのまま（ファイル: 同じ実体・大きさ・時刻、フォルダ: 同じ実体）でなければ戻さず「戻せませんでした」に数える。次の貼り付け・送るを始めた時点で前の回は戻せない。何かの貼り付けが走っている間も戻さない。
+  - 診断に「直前の貼り付けを元に戻す」（バーを見逃したとき用）。
 
 ---
 

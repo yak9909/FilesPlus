@@ -638,6 +638,18 @@ public final class SettingsPages {
                 tr("一時フォルダで、クリップボードと貼り付けの規則を確かめます",
                         "Checks the clipboard and the paste rules in a temporary folder"),
                 this::runPasteTest);
+        app.filesplus.extension.ops.PasteUndo.Record undo = app.filesplus.extension.ops.PasteUndo.last();
+        row(screen, tr("直前の貼り付けを元に戻す", "Undo the last paste"),
+                undo == null ? tr("戻せる貼り付けはありません", "Nothing to undo")
+                        : undo.entries.size() + tr(" 件（", (undo.entries.size() == 1 ? " item (" : " items (")) + undo.destination
+                        + tr("）", ")"),
+                () -> {
+                    app.filesplus.extension.ops.PasteUndo.Record now = app.filesplus.extension.ops.PasteUndo.last();
+                    app.filesplus.extension.move.PasteUndoRunner.undo(activity.getApplicationContext(),
+                            now == null ? null : now.token,
+                            text -> android.widget.Toast.makeText(activity.getApplicationContext(), text,
+                                    android.widget.Toast.LENGTH_LONG).show());
+                });
         String crossVolumeCopy = app.filesplus.extension.foldertabs.TabMove.lastCrossVolumeCopy();
         row(screen, tr("ボリューム間コピーの結果", "Last cross-volume copy"),
                 crossVolumeCopy == null ? tr("記録なし", "No copy yet") : crossVolumeCopy, null);

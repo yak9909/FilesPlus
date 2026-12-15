@@ -18,7 +18,9 @@ import app.filesplus.extension.ops.JobGate;
 import app.filesplus.extension.ops.JobProgress;
 import app.filesplus.extension.ops.JobSize;
 import app.filesplus.extension.ops.Journal;
+import app.filesplus.extension.ops.LocalFs;
 import app.filesplus.extension.ops.OpService;
+import app.filesplus.extension.ops.PasteUndo;
 import app.filesplus.extension.ops.VerifiedCopy;
 import app.filesplus.extension.ops.VerifiedFolderMove;
 
@@ -57,6 +59,13 @@ public final class MoveQueue {
     /** Sources (lower case) of unfinished paste jobs: the same source is never in two jobs (DESIGN 10.8). */
     private static final Set<String> inFlight = new HashSet<>();
 
+    /** True while any paste or send is still running (its sources are claimed). */
+    public static boolean pasting() {
+        synchronized (LOCK) {
+            return !inFlight.isEmpty();
+        }
+    }
+
     private MoveQueue() {}
 
     /** Called once on the main thread when every job of one enqueue call has finished (moved, skipped or failed). */
@@ -90,6 +99,8 @@ public final class MoveQueue {
         public int held;
         /** With {@link PasteRules.Reason#NO_SPACE}: bytes still missing. */
         public long missingBytes;
+        /** Non-null when this paste can be undone (DESIGN 5.14): the token for {@link PasteUndoRunner#undo}. */
+        public String undoToken;
         private TabMove.Result moveDetails;
     }
 
@@ -108,6 +119,8 @@ public final class MoveQueue {
         String gateKind;
         List<String> gateSources;
         String gateDestination;
+        /** {@link PasteUndo#begin} of this paste; 0 when it never started. */
+        long undoGeneration;
 
         PasteJob(Clipboard.State state, PasteCallback callback) {
             this.state = state;
@@ -406,6 +419,8 @@ public final class MoveQueue {
                 reportPaste(context, paste);
                 return;
             }
+            // Only the last paste can be undone: a new one ends the chance to undo the one before (DESIGN 5.14).
+            paste.undoGeneration = PasteUndo.begin();
             Context ctx = context;
             boolean create = createIfMissing;
             List<ClipItem> toPlan = claimed;
@@ -614,6 +629,7 @@ public final class MoveQueue {
             result.failed = moves.failed;
             result.moveDetails = moves;
             if (moves.moved > 0 || moves.copied > 0) DestinationHistory.record(batch.destination);
+            rememberUndo(paste);
             if (paste.state.mode == Clipboard.Mode.CUT) {
                 List<ClipItem> remaining = new ArrayList<>();
                 if (moves.failed > 0) {
@@ -629,6 +645,21 @@ public final class MoveQueue {
             TabMove.closeJournal(paste.record);
         }
         reportPaste(batch.app, paste);
+    }
+
+    /** Keeps what this paste changed so that it can be undone once (DESIGN 5.14). */
+    private static void rememberUndo(PasteJob paste) {
+        try {
+            Journal.Job record = paste.record;
+            if (record == null) return;
+            PasteUndo.Record undo = PasteUndo.capture(new LocalFs(), record.id, record.destination,
+                    PasteUndo.candidates(record));
+            if (undo == null) return;
+            PasteUndo.remember(undo, paste.undoGeneration);
+            if (PasteUndo.current(undo.token)) paste.result.undoToken = undo.token;
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "Cannot keep the undo record", t);
+        }
     }
 
     /** True when the item still exists at its old place and that place is not the destination folder. */
@@ -651,7 +682,9 @@ public final class MoveQueue {
                 && result.moveDetails.reasons.contains(VerifiedCopy.Reason.CANCELLED))) {
             forgetGate(paste);
         }
-        if (context != null) {
+        if (context != null && result.refused == null && result.undoToken != null) {
+            offerUndo(context, result);
+        } else if (context != null) {
             toast(context, result.refused == PasteRules.Reason.NO_SPACE && result.missingBytes > 0
                     ? PasteRules.noSpaceMessage(context, result.missingBytes)
                     : result.refused != null
@@ -675,9 +708,34 @@ public final class MoveQueue {
                 + " until playback is left";
     }
 
+    /**
+     * The app's snackbar with "Undo" when the app is in front (DESIGN 5.14), else the usual toast. The bar names
+     * the folder instead of the full path so that it fits in its two lines.
+     */
+    private static void offerUndo(Context context, PasteResult result) {
+        String token = result.undoToken;
+        new Handler(Looper.getMainLooper()).post(() -> {
+            boolean shown = false;
+            try {
+                android.app.Activity activity = app.filesplus.extension.ui.ForegroundActivity.current();
+                if (activity != null && PasteUndoRunner.available(token)) {
+                    shown = app.filesplus.extension.ui.NativeSnackbar.show(activity, pasteMessage(context, result, true),
+                            () -> PasteUndoRunner.undo(context, token, text -> toast(context, text)));
+                }
+            } catch (Throwable t) {
+                DiagLog.e(AREA, "Cannot offer undo", t);
+            }
+            if (!shown) toast(context, pasteMessage(context, result));
+        });
+    }
+
     private static String pasteMessage(Context context, PasteResult r) {
+        return pasteMessage(context, r, false);
+    }
+
+    private static String pasteMessage(Context context, PasteResult r, boolean folderName) {
         boolean ja = "ja".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage());
-        String path = r.destination.getAbsolutePath();
+        String path = folderName ? r.destination.getName() : r.destination.getAbsolutePath();
         StringBuilder sb = new StringBuilder();
         int completed = r.moved + r.copied;
         if (completed == 0 && r.failed > 0) {
