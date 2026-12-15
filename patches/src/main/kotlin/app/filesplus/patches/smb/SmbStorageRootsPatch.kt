@@ -422,7 +422,7 @@ val smbStorageRootsPatch = bytecodePatch(
         }.let(::mutable)
         check(drop.implementation!!.registerCount > 8) { "SMB roots drop needs a scratch local" }
         drop.addInstructionsWithLabels(0, """
-            invoke-static/range {p3 .. p3}, $HOOK->isFolderProto($OBJECT)Z
+            invoke-static/range {p3 .. p3}, $HOOK->readOnlyFolder($OBJECT)Z
             move-result v0
             if-eqz v0, :native
             return-void

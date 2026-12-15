@@ -18,6 +18,7 @@ import app.filesplus.extension.DiagLog;
 import app.filesplus.extension.ModKit;
 import app.filesplus.extension.settings.SettingsHooks;
 import app.filesplus.extension.settings.SettingsPages;
+import app.filesplus.extension.trash.TrashHooks;
 import app.filesplus.extension.ui.OriginalScreens;
 import app.filesplus.extension.ui.ProtoNode;
 import app.filesplus.extension.ui.ScreenArgs;
@@ -425,10 +426,19 @@ public final class SmbRoots {
 
     public static void filterMenu(Menu menu, Object folder, Object file) {
         try {
-            if (installed() && (isFile(file) || isFolderProto(folder))) hideWrites(menu);
+            if ((installed() && (isFile(file) || isFolderProto(folder)))
+                    || TrashHooks.readOnlyFolder(folder) || TrashHooks.readOnlyFile(file)) hideWrites(menu);
         } catch (Throwable error) {
             hookError(error);
         }
+    }
+
+    /**
+     * Folders where nothing may be written by the app's own engine: SMB, and the FilesPlus data folder with its
+     * trash (DESIGN 5.12.5). Used by the FAB and the drop target.
+     */
+    public static boolean readOnlyFolder(Object folder) {
+        return isFolderProto(folder) || TrashHooks.readOnlyFolder(folder);
     }
 
     private static void hideWrites(Menu menu) {
@@ -444,7 +454,9 @@ public final class SmbRoots {
 
     public static List<?> filterList(List<?> original, Object entry, boolean folder, Context context) {
         try {
-            if (!isEntry(ScreenArgs.serialize(entry), folder ? 2 : 9)) return original;
+            byte[] bytes = ScreenArgs.serialize(entry);
+            if (!isEntry(bytes, folder ? 2 : 9)
+                    && !(folder ? TrashHooks.readOnlyFolder(bytes) : TrashHooks.readOnlyFile(bytes))) return original;
             Set<String> readLabels = new HashSet<>();
             for (String name : READ_LABELS) {
                 int id = id(context, "string", name);
@@ -452,7 +464,8 @@ public final class SmbRoots {
             }
             List<Object> allowed = new ArrayList<>();
             for (Object row : original) {
-                if (readLabels.contains(rowTitle(row))) allowed.add(row);
+                // The trash rows may already be in the list when this filter runs after the clipboard's hook.
+                if (readLabels.contains(rowTitle(row)) || TrashHooks.isOwnRow(row)) allowed.add(row);
             }
             return allowed;
         } catch (Throwable error) {
@@ -467,7 +480,7 @@ public final class SmbRoots {
     /** Returns true when the native FAB update should be skipped. */
     public static boolean hideFab(View root, Object folder) {
         try {
-            if (root == null || !isFolderProto(folder)) return false;
+            if (root == null || !readOnlyFolder(folder)) return false;
             Context context = root.getContext();
             for (String name : new String[]{"create_new_folder", "create_new_folder_expressive"}) {
                 View button = root.findViewById(id(context, "id", name));

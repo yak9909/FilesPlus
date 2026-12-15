@@ -880,6 +880,13 @@ interface BrowseSource {                 // 実装: LocalSource（File＋MediaSt
 - **設定と診断**: FilesPlus の設定に「ゴミ箱」ページ（開く、期限の日数）。診断に「FilesPlus trash」の行: ボリュームごとの件数・合計サイズ・いちばん早い期限・要確認の数、最後の purge の時刻と結果。
 - **S7 の範囲から外すもの（S7b）**: 移動の元を MediaStore のゴミ箱へ（§9 #12 の実験が先）、貼り付け・送るの「元に戻す」（journal を逆に流す。§10.8）、opId の中の一部だけを戻す、読める名前。
 - **パッチ**: 新しいパッチ「FilesPlus trash」（既定オン）。書き込みを隠す面は SMB のフック（`SmbRoots.filterMenu`・`filterList`・`hideFab`・ドロップ）を「読み取り専用の場所」に広げて使い、足す項目はクリップボードのフック（`ClipHooks` の storage・popup・list）と上の︙（`BrowserHooks.menu`）から呼ぶ。そのため `dependsOn(modKitIntegrationPatch, settingsInjectionPatch, openStackPatch, smbStorageRootsPatch, clipboardPatch)` と明示する（片方を外すとゴミ箱で書き込みの項目が出るのを防ぐ）【補】。
+- **S7a で分かったこと・決めたこと（実装、2026-12-15）**【補】:
+  - **隠しファイルの表示がオフでも中身が見える**: ストレージブラウザ（ファイルシステムの一覧）は、項目のパスに `/.` が含まれると隠しとみなす（`"Invalid filter for file system documents: %s"` を持つメソッドの IS_HIDDEN の枝の `file.getPath().contains("/.")`）。`.FilesPlus` の下は全部これに当たり、ゴミ箱が空に見えた。パッチはこの 1 つの `String.contains` を `TrashHooks.hiddenPathContains` に替え、`<ボリューム>/.FilesPlus/trash` とその下（先に「.」で始まる段が無いもの）だけを隠しでないとする。ほかの答えは元のまま。カテゴリや検索（索引の DB の SQL）は変えない。
+  - 一覧の形の行の「完全に削除」は元の項目と英語の題名が同じなので、自前の行は物の同一性（WeakHashMap）で見分ける。
+  - 「完全に削除」の計画は、opId のフォルダの中の manifest 以外の子を全部対象にする（中身が壊れて残ったものも、確認に出たものだけ消せる。I7 は変わらない）。
+  - 元に戻すは `TabMove.restoreFromTrash`（journal つきの CUT、予約＋rename、MediaStore の更新）。保護フォルダの検査を外すのは `<root>/.FilesPlus/trash/<op>/<item>` からの移動だけ。
+  - purge は `TrashHooks.installed()` のときだけ。未完了の journal の項目が使う opId は飛ばし、journal が読めなければ止める。
+  - 診断の「FilesPlus trash」の行は、ページを開いたときの値（「期限切れを今すぐ削除」の結果はトーストで出し、行は開き直すまで古い）。
 
 **0.14 の形（経緯。作らない）**
 - 元のゴミ箱の画面（`TrashActivity`）をそのまま使い、タブ（`List<lwr>`）に **「FilesPlus」タブを 1 つ足す**（ユーザー決定 2026-11-13）。§5.8 のフォルダごとの削除で `.FilesPlus` のゴミ箱に入ったフォルダを、このタブに並べる。

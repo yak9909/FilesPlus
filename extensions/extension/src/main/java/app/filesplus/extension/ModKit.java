@@ -25,6 +25,8 @@ public final class ModKit {
             // A secondary app process must not treat the main process's active parts as stale.
             if (Application.getProcessName().equals(appContext.getApplicationInfo().processName)) {
                 TabMove.fileExecutor().execute(() -> OperationJournal.start(appContext));
+                // Expired FilesPlus trash goes only after recovery, which may still need its folders.
+                app.filesplus.extension.trash.TrashActions.schedulePurge(appContext);
             }
             if (CrashLog.exists()) DiagLog.i("init", "A crash was recorded; see Diagnostics -> Last crash");
         } catch (Throwable t) {

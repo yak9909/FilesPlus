@@ -114,10 +114,23 @@ public final class TabMove {
      * on {@link #fileExecutor()} only.
      */
     public static Result move(Context context, List<String> sources, File destination) {
+        return move(context, sources, destination, false);
+    }
+
+    /**
+     * Renames one item of the FilesPlus trash back into {@code destination} (DESIGN 5.12.5). The trash lives
+     * inside the protected {@code .FilesPlus} folder, so only this entry may move a folder out of it. Blocking:
+     * call it on {@link #fileExecutor()} only.
+     */
+    public static Result restoreFromTrash(Context context, String trashed, File destination) {
+        return move(context, Collections.singletonList(trashed), destination, true);
+    }
+
+    private static Result move(Context context, List<String> sources, File destination, boolean fromTrash) {
         Journal.Job record = null;
         try {
             record = OperationJournal.begin(context, destination, sources, false, 100_000);
-            return transfer(context, sources, record, new VerifiedCopy.Job(), null);
+            return transfer(context, sources, record, new VerifiedCopy.Job(), null, null, fromTrash);
         } catch (Throwable t) {
             DiagLog.e(AREA, "Cannot start move to " + destination, t);
             Result result = new Result();
@@ -153,6 +166,11 @@ public final class TabMove {
      */
     public static Result transfer(Context context, List<String> sources, Journal.Job record, VerifiedCopy.Job job,
                                   VerifiedFolderMove.PasteBudget budget, JobProgress progress) {
+        return transfer(context, sources, record, job, budget, progress, false);
+    }
+
+    private static Result transfer(Context context, List<String> sources, Journal.Job record, VerifiedCopy.Job job,
+                                   VerifiedFolderMove.PasteBudget budget, JobProgress progress, boolean fromTrash) {
         Result result = new Result();
         List<String> oldPaths = new ArrayList<>();
         List<String> newPaths = new ArrayList<>();
@@ -187,7 +205,8 @@ public final class TabMove {
                 }
                 if (item.folder) {
                     File canonical = source.getCanonicalFile();
-                    if (FolderTabContext.protectedPath(canonical, LocalFolders.roots(context), true)) {
+                    if (!(fromTrash && trashItem(canonical, LocalFolders.roots(context)))
+                            && FolderTabContext.protectedPath(canonical, LocalFolders.roots(context), true)) {
                         throw new IOException("Protected folder cannot be moved: " + canonical);
                     }
                     String src = canonical.getPath().toLowerCase(Locale.ROOT) + File.separator;
@@ -253,6 +272,16 @@ public final class TabMove {
         DiagLog.i(AREA, (copyOnly ? "Copy to " : "Move to ") + destination + ": " + completed
                 + ", skipped=" + result.skipped + ", failed=" + result.failed);
         return result;
+    }
+
+    /** {@code <volume root>/.FilesPlus/trash/<opId>/<item>} exactly (same case as FolderTrash writes it). */
+    private static boolean trashItem(File canonical, List<File> roots) {
+        File op = canonical.getParentFile();
+        File trash = op == null ? null : op.getParentFile();
+        File data = trash == null ? null : trash.getParentFile();
+        if (data == null || !"trash".equals(trash.getName()) || !".FilesPlus".equals(data.getName())) return false;
+        for (File root : roots) if (root.getAbsoluteFile().equals(data.getParentFile())) return true;
+        return false;
     }
 
     private static void advance(Context context, JobProgress progress, VerifiedFolderMove.PasteBudget budget,

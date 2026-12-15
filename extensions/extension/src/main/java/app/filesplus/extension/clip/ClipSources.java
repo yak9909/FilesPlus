@@ -12,7 +12,8 @@ final class ClipSources {
         final long id;
         Source(String path, long id) { this.path = path; this.id = id; }
         boolean local() { return path != null && path.startsWith("/"); }
-        boolean eligible() { return local() && !trashedName(new File(path).getName()); }
+        /** Local, not a MediaStore trash name, and not inside a .FilesPlus folder (its trash is read-only). */
+        boolean eligible() { return local() && !trashedName(new File(path).getName()) && !insideFilesPlus(path); }
     }
 
     static Source file(ProtoNode node) {
@@ -34,6 +35,11 @@ final class ClipSources {
         } catch (IllegalArgumentException invalid) {
             return false;
         }
+    }
+
+    static boolean insideFilesPlus(String path) {
+        String lower = path.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("/.filesplus/") || lower.endsWith("/.filesplus");
     }
 
     private static boolean trashedName(String name) {

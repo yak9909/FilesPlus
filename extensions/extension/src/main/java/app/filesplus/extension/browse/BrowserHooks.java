@@ -21,6 +21,7 @@ public final class BrowserHooks {
 
     public static void attachStorage(View root, byte[] folder) {
         ViewSwitch.storageView(root, folder);
+        app.filesplus.extension.trash.TrashUi.storageView(root, folder);
     }
 
     public static void attachMedia(View root, String category) {
@@ -35,5 +36,6 @@ public final class BrowserHooks {
             if (ClipHooks.installed()) ClipHooks.pasteMenu(root, menu);
         } catch (Throwable error) { hookError(error); }
         ViewSwitch.menu(root, menu);
+        app.filesplus.extension.trash.TrashUi.options(root, menu);
     }
 }

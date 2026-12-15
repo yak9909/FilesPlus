@@ -40,7 +40,22 @@ public final class ModSettings {
     public static final String GRID_STORAGE_FOLDER_COLUMNS = "grid.storage.folderColumns";
     public static final String GRID_STORAGE_FILE_COLUMNS = "grid.storage.fileColumns";
 
+    /** FilesPlus trash (DESIGN 5.12.5): days an item is kept (7 / 30 / 60) and the last purge. */
+    public static final String TRASH_RETENTION_DAYS = "trash.retentionDays";
+    public static final int DEFAULT_TRASH_RETENTION_DAYS = 30;
+    public static final String TRASH_LAST_PURGE = "trash.lastPurge";
+    public static final String TRASH_LAST_PURGE_RESULT = "trash.lastPurgeResult";
+
     private ModSettings() {}
+
+    public static int trashRetentionDays() {
+        int days = getInt(TRASH_RETENTION_DAYS, DEFAULT_TRASH_RETENTION_DAYS);
+        return days == 7 || days == 30 || days == 60 ? days : DEFAULT_TRASH_RETENTION_DAYS;
+    }
+
+    public static void setTrashRetentionDays(int days) {
+        if (days == 7 || days == 30 || days == 60) putInt(TRASH_RETENTION_DAYS, days);
+    }
 
     public static SharedPreferences prefs() {
         Context c = ModKit.context();
