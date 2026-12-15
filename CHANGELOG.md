@@ -1,3 +1,13 @@
+## [1.0.0-dev.45](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.44...v1.0.0-dev.45) (2026-12-15)
+
+### ✨ New Features
+
+* Offer undo for the last paste or send ([9249656](https://github.com/yak9909/FilesPlus/commit/924965651be48bb72ceb69f2b1b34f7486c06b41))
+
+### 🐛 Bug Fixes
+
+* Give an undone item its original name back and keep a newer paste's undo ([bcbff24](https://github.com/yak9909/FilesPlus/commit/bcbff2419bbf6824c9c80a66bc2008afb2718058))
+
 ## [1.0.0-dev.44](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.43...v1.0.0-dev.44) (2026-12-15)
 
 ### ✨ New Features
