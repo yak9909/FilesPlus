@@ -1,3 +1,14 @@
+## [1.0.0-dev.43](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.42...v1.0.0-dev.43) (2026-12-15)
+
+### ✨ New Features
+
+* Run large pastes in the background with progress and cancel ([de9991b](https://github.com/yak9909/FilesPlus/commit/de9991b3aa234b7c448a51a11ee19c8e005acea2))
+
+### 🐛 Bug Fixes
+
+* Keep cut and send responsive while a paste runs ([3f5eb5e](https://github.com/yak9909/FilesPlus/commit/3f5eb5e672905699c99cd6961617253603762d91))
+* Keep the clipboard and retries right after large pastes ([2ce70cf](https://github.com/yak9909/FilesPlus/commit/2ce70cf5245fe48c28d0564fbd8d7c80e5894aa1))
+
 ## [1.0.0-dev.42](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.41...v1.0.0-dev.42) (2026-12-15)
 
 ### ✨ New Features
