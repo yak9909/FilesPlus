@@ -52,6 +52,8 @@ public final class TrashStoreTest {
         void file(String path, String text) { put(path, Type.FILE, 1, text.getBytes(StandardCharsets.UTF_8)); }
         void link(String path) { put(path, Type.LINK, 1, new byte[0]); }
         boolean has(String path) { return nodes.containsKey(path); }
+        /** Changes the size in place (same inode), as an edit of the file would. */
+        void resize(String path, int size) { nodes.get(path).bytes = new byte[size]; }
 
         @Override public Stat lstat(String path) {
             Node n = nodes.get(path);
