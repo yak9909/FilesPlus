@@ -12,7 +12,7 @@ import android.widget.Toast;
 
 import app.filesplus.extension.DiagLog;
 import app.filesplus.extension.browse.LocalFolders;
-import app.filesplus.extension.foldertabs.TabMove;
+
 import app.filesplus.extension.move.DestinationHistory;
 import app.filesplus.extension.move.MoveQueue;
 import app.filesplus.extension.settings.SettingsPages;
@@ -62,7 +62,7 @@ final class SendTo {
         sending = request;
         Clipboard.notifyListeners();
         try {
-            TabMove.fileExecutor().execute(() -> measureAndChoose(app, sources, request, weakHost, ja));
+            ClipHooks.work(() -> measureAndChoose(app, sources, request, weakHost, ja));
         } catch (Throwable t) {
             DiagLog.e(AREA, "send-to could not start", t);
             toast(app, ja ? "送れませんでした" : "Could not send");
@@ -70,7 +70,7 @@ final class SendTo {
         }
     }
 
-    /** File thread: measures the items and reads the history, then shows the choices on the main thread. */
+    /** Clip worker (reads only): measures the items and reads the history, then shows the choices on the main thread. */
     private static void measureAndChoose(Context app, ClipHooks.Sources sources, Request request,
                                          WeakReference<Activity> weakHost, boolean ja) {
             try {

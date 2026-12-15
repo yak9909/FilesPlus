@@ -268,7 +268,10 @@ public final class ClipHooks {
         int skipped;
     }
 
-    /** Reads and measures the sources. File thread only. */
+    /**
+     * Reads and measures the sources. Off the UI thread; it only reads, so it runs on {@link #work} and never waits
+     * behind a long paste on the single file thread (DESIGN §10.8, I10 is about changing files).
+     */
     static Measured measure(Context app, Sources sources) throws Exception {
         Measured out = new Measured();
         List<ClipSources.Source> inputs = sources.read();
@@ -314,7 +317,7 @@ public final class ClipHooks {
 
     private static void enqueue(Context context, Sources sources, Mode mode, boolean add) {
         Context app = context.getApplicationContext();
-        TabMove.fileExecutor().execute(() -> {
+        WORKER.execute(() -> {
             int skipped = 0;
             List<ClipItem> measured = new ArrayList<>();
             try {
