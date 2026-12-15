@@ -231,14 +231,10 @@ public final class TrashActions {
             for (File root : LocalFolders.roots(app)) {
                 List<TrashStore.Entry> due = TrashStore.expired(TrashStore.list(FS, root.getPath()), now, days, busy);
                 if (due.isEmpty()) continue;
-                TrashStore.DeletePlan plan = TrashStore.planDelete(FS, root.getPath(), due);
-                if (plan.refused != null) {
-                    refused += due.size();
-                    DiagLog.e(AREA, "Purge refused on " + root + ": " + plan.refused, null);
-                    continue;
-                }
-                TrashStore.executeDelete(FS, root.getPath(), plan);
-                for (String opDir : plan.opDirs) if (FS.lstat(opDir) == null) removed++;
+                int[] counts = TrashStore.purge(FS, root.getPath(), due);
+                removed += counts[0];
+                refused += counts[1];
+                if (counts[1] > 0) DiagLog.e(AREA, "Purge refused " + counts[1] + " item(s) on " + root, null);
             }
             result = stamp(now) + " removed " + removed + ", refused " + refused + " (" + days + " days)";
         } catch (Throwable t) {

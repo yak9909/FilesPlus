@@ -249,6 +249,25 @@ public final class TrashStore {
     }
 
     /**
+     * Expiry purge of one volume: plans and deletes each entry on its own, so one entry that cannot be planned (too
+     * big, too deep, another mount) does not keep the others forever. Returns {removed op folders, refused entries}.
+     */
+    public static int[] purge(Fs fs, String volumeRoot, List<Entry> due) throws IOException {
+        int removed = 0;
+        int refused = 0;
+        for (Entry entry : due) {
+            DeletePlan plan = planDelete(fs, volumeRoot, Collections.singletonList(entry));
+            if (plan.refused != null) {
+                refused++;
+                continue;
+            }
+            executeDelete(fs, volumeRoot, plan);
+            for (String opDir : plan.opDirs) if (fs.lstat(opDir) == null) removed++;
+        }
+        return new int[]{removed, refused};
+    }
+
+    /**
      * Removes what the plan recorded, children first, and only entries whose type and identity are unchanged (I7):
      * anything added or replaced after the plan stays, and so do its folders. Op folders lose their manifest and are
      * removed only when their item is gone. Returns how many entries were removed.

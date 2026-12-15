@@ -356,6 +356,15 @@ public final class TrashStoreTest {
         try { TrashStore.executeDelete(fs, VOL, refusedPlan); } catch (IOException expected) { threw = true; }
         check("delete: a refused plan is not executed", threw);
 
+        // ---- purge: one refused entry does not block the others (final review I-1) ----
+        MemFs purgeFs = fixture(now);
+        purgeFs.put(TRASH + "/op1/Fold/mnt", Fs.Type.DIRECTORY, 2, new byte[0]);   // op1 cannot be planned
+        List<TrashStore.Entry> purgeDue = TrashStore.list(purgeFs, VOL);
+        int[] purged = TrashStore.purge(purgeFs, VOL, purgeDue);
+        check("purge: the refused entry stays", purgeFs.has(TRASH + "/op1/Fold/c.txt"));
+        check("purge: the other entry is removed", !purgeFs.has(TRASH + "/op2-0"));
+        check("purge: counts removed 1, refused 1", purged[0] == 1 && purged[1] == 1);
+
         // ---- finishRestore ----
         fs = fixture(now);
         TrashStore.Entry restored = find(TrashStore.list(fs, VOL), "op2-0");
