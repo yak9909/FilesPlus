@@ -5,6 +5,7 @@ import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.FileAlreadyExistsException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
@@ -145,6 +146,11 @@ public final class SafetyFolders {
         if (madePictures) removeEmpty(fs, fs.child(root, PICTURES));
     }
 
+    /** The shared parents {@link #finish} may remove. */
+    public static List<String> parents(Fs fs, String root) {
+        return Arrays.asList(hiddenParent(fs, root), fs.child(root, PICTURES));
+    }
+
     private static void removeEmpty(Fs fs, String folder) throws IOException {
         if (!directory(fs, folder) || !fs.list(folder, 1).isEmpty()) return;
         try {
@@ -152,6 +158,16 @@ public final class SafetyFolders {
         } catch (DirectoryNotEmptyException ignored) {
             // Something arrived meanwhile: the folder is in use.
         }
+    }
+
+    /** True when {@code path} is a run folder of this volume or something below one (by name only). */
+    public static boolean owns(Fs fs, String root, String path) {
+        for (String part : path.split("/")) if (part.equals("..") || part.equals(".")) return false;
+        String[][] forms = {{hiddenParent(fs, root) + "/", ID}, {fs.child(root, PICTURES) + "/", PREFIX + ID}};
+        for (String[] form : forms) {
+            if (path.startsWith(form[0]) && path.substring(form[0].length()).split("/", 2)[0].matches(form[1])) return true;
+        }
+        return false;
     }
 
     /** The expiry in seconds of a MediaStore trash name {@code .trashed-<seconds>-<original>}, or -1. */

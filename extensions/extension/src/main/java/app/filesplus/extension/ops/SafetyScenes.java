@@ -72,14 +72,15 @@ public final class SafetyScenes {
     /** Runs every scene; one that throws is a FAIL and does not stop the others. {@code second} may be null. */
     public static void run(Fs fs, Place internal, Place second, Journal journal, byte[] content, SafetyReport report) {
         Place other = second == null ? internal : second;
-        scene(report, "copy" + (second == null ? " (same volume)" : " to the second volume"),
+        scene(report, second == null ? report.tr("コピー（同じボリューム）", "copy (same volume)")
+                        : report.tr("SD カードなどへのコピー", "copy to the second volume"),
                 name -> copy(fs, internal, other, journal, content, report, name));
-        String move = "move from the second volume";
-        if (second == null) report.skip(move, "no second volume");
+        String move = report.tr("SD カードなどからの移動", "move from the second volume");
+        if (second == null) report.skip(move, report.tr("2 つ目のボリュームなし", "no second volume"));
         else scene(report, move, name -> move(fs, second, internal, journal, content, report, name));
-        scene(report, "one broken byte", name -> broken(fs, internal, other, journal, content, report, name));
-        scene(report, "taken name", name -> taken(fs, internal, other, journal, content, report, name));
-        scene(report, "another app writes into the reserved name",
+        scene(report, report.tr("1 バイト壊れた書き込み", "one broken byte"), name -> broken(fs, internal, other, journal, content, report, name));
+        scene(report, report.tr("同じ名前がある", "taken name"), name -> taken(fs, internal, other, journal, content, report, name));
+        scene(report, report.tr("予約した名前にほかのアプリが書く", "another app writes into the reserved name"),
                 name -> intruded(fs, internal, other, journal, content, report, name));
     }
 
@@ -100,9 +101,9 @@ public final class SafetyScenes {
         String folder = folder(fs, to, "copy-to");
         Moved moved = transfer(fs, journal, Journal.PathKind.COPY, source, from.volume, from.removable,
                 folder, to.volume, to.removable);
-        r.check(name + ": content matches", moved.error == null && same(fs, fs.child(folder, "file.bin"), content), why(moved));
-        r.check(name + ": the original is unchanged", same(fs, source, content), null);
-        r.check(name + ": no temporary file is left", fs.list(folder).size() == 1, fs.list(folder).toString());
+        r.check(name + r.tr(": 中身が一致", ": content matches"), moved.error == null && same(fs, fs.child(folder, "file.bin"), content), why(moved));
+        r.check(name + r.tr(": 元は変わらない", ": the original is unchanged"), same(fs, source, content), null);
+        r.check(name + r.tr(": 一時ファイルが残らない", ": no temporary file is left"), fs.list(folder).size() == 1, fs.list(folder).toString());
     }
 
     private static void move(Fs fs, Place from, Place to, Journal journal, byte[] content, SafetyReport r, String name)
@@ -116,11 +117,11 @@ public final class SafetyScenes {
         String folder = folder(fs, to, "move-to");
         Moved moved = transfer(fs, journal, Journal.PathKind.COPY_MOVE, source, volume, from.removable,
                 folder, to.volume, to.removable);
-        r.check(name + ": content matches", moved.error == null && same(fs, fs.child(folder, "file.bin"), content), why(moved));
-        r.check(name + ": the original left its place", fs.lstat(source) == null, why(moved));
+        r.check(name + r.tr(": 中身が一致", ": content matches"), moved.error == null && same(fs, fs.child(folder, "file.bin"), content), why(moved));
+        r.check(name + r.tr(": 元の場所からなくなる", ": the original left its place"), fs.lstat(source) == null, why(moved));
         String trashed = JournalTrash.path(fs, moved.item);
         String manifest = fs.child(trashed.substring(0, trashed.lastIndexOf('/')), "manifest.json");
-        r.check(name + ": the original is in the trash with its manifest",
+        r.check(name + r.tr(": 元はゴミ箱に記録付きで入る", ": the original is in the trash with its manifest"),
                 same(fs, trashed, content) && fs.lstat(manifest) != null, why(moved));
     }
 
@@ -133,12 +134,12 @@ public final class SafetyScenes {
         Moved moved = transfer(fs, journal, Journal.PathKind.COPY, source, from.volume, from.removable,
                 folder, to.volume, to.removable);
         // The engine tries a mismatch twice: both readbacks must have been broken for this to prove anything.
-        r.check(name + ": detected", fs.corrupted == 2 && moved.error instanceof JournalPaste.Failure
+        r.check(name + r.tr(": 検出する", ": detected"), fs.corrupted == 2 && moved.error instanceof JournalPaste.Failure
                         && ((JournalPaste.Failure) moved.error).reason == VerifiedCopy.Reason.HASH_MISMATCH
                         && moved.item.phase == Journal.Phase.FAILED,
                 why(moved) + ", broken reads " + fs.corrupted + ", " + moved.item.phase);
-        r.check(name + ": the original is unchanged", same(base, source, content), null);
-        r.check(name + ": nothing is left at the destination", base.list(folder).isEmpty(), base.list(folder).toString());
+        r.check(name + r.tr(": 元は変わらない", ": the original is unchanged"), same(base, source, content), null);
+        r.check(name + r.tr(": 移動先に何も残らない", ": nothing is left at the destination"), base.list(folder).isEmpty(), base.list(folder).toString());
     }
 
     private static void taken(Fs fs, Place from, Place to, Journal journal, byte[] content, SafetyReport r, String name)
@@ -149,9 +150,9 @@ public final class SafetyScenes {
         write(fs, fs.child(folder, "file.bin"), earlier);
         Moved moved = transfer(fs, journal, Journal.PathKind.COPY, source, from.volume, from.removable,
                 folder, to.volume, to.removable);
-        r.check(name + ": the new file is \"file (1).bin\"", moved.error == null
+        r.check(name + r.tr(": 新しいほうは「file (1).bin」", ": the new file is \"file (1).bin\""), moved.error == null
                 && same(fs, fs.child(folder, "file (1).bin"), content), why(moved));
-        r.check(name + ": the earlier file is unchanged", same(fs, fs.child(folder, "file.bin"), earlier), null);
+        r.check(name + r.tr(": 先にあったファイルは変わらない", ": the earlier file is unchanged"), same(fs, fs.child(folder, "file.bin"), earlier), null);
     }
 
     private static void intruded(Fs base, Place from, Place to, Journal journal, byte[] content, SafetyReport r, String name)
@@ -163,8 +164,8 @@ public final class SafetyScenes {
         fs.intrudeInto(base.child(folder, "file.bin"), foreign);
         Moved moved = transfer(fs, journal, Journal.PathKind.COPY, source, from.volume, from.removable,
                 folder, to.volume, to.removable);
-        r.check(name + ": its file is kept", same(base, base.child(folder, "file.bin"), foreign), why(moved));
-        r.check(name + ": the copy is \"file (1).bin\"", moved.error == null
+        r.check(name + r.tr(": 書かれたファイルを残す", ": its file is kept"), same(base, base.child(folder, "file.bin"), foreign), why(moved));
+        r.check(name + r.tr(": コピーは「file (1).bin」", ": the copy is \"file (1).bin\""), moved.error == null
                 && same(base, base.child(folder, "file (1).bin"), content), why(moved));
     }
 

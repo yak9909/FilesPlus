@@ -3,9 +3,14 @@ package app.filesplus.extension.ops;
 /** PASS / FAIL / SKIP / INFO lines of the safety test (DESIGN 10.13). */
 public final class SafetyReport {
     private final StringBuilder lines = new StringBuilder();
+    private final boolean japanese;
     public int passed;
     public int failed;
     public int skipped;
+
+    public SafetyReport(boolean japanese) { this.japanese = japanese; }
+
+    public String tr(String ja, String en) { return japanese ? ja : en; }
 
     /** {@code detail} is only shown for a failure. */
     public void check(String name, boolean ok, String detail) {

@@ -160,7 +160,7 @@ public final class SafetyTestCoreTest {
         Journal journal = new Journal(disk, internal.work + "/journal", "test", () -> clock[0]++);
         byte[] content = new byte[2 * 1024 * 1024 + 17];
         new Random(7).nextBytes(content);
-        SafetyReport report = new SafetyReport();
+        SafetyReport report = new SafetyReport(false);
         SafetyScenes.run(engine, internal, twoVolumes ? card : null, journal, content, report);
         return report;
     }
@@ -327,6 +327,19 @@ public final class SafetyTestCoreTest {
         check("runId matches the pattern " + id, SafetyFolders.leftovers(fs, VOL).size() == 3 && id.endsWith("-ffffff"));
     }
 
+    private static void ownsOnlyRunFolders() {
+        MemFs fs = volumes();
+        String visible = VOL + "/Pictures/FilesPlus-selftest-" + ID;
+        String hidden = VOL + "/.FilesPlus/selftest/" + ID;
+        check("ownsOnlyRunFolders: own", SafetyFolders.owns(fs, VOL, visible) && SafetyFolders.owns(fs, VOL, hidden)
+                && SafetyFolders.owns(fs, VOL, visible + "/a/b.png") && SafetyFolders.owns(fs, VOL, hidden + "/a.png"));
+        for (String path : new String[]{VOL + "/Pictures/a.png", VOL + "/Pictures/FilesPlus-selftest-mine/a.png",
+                VOL + "/.FilesPlus/trash/x/a.png", visible + "x/a.png", visible + "/../a.png", visible + "/a/../../b",
+                SD + "/Pictures/FilesPlus-selftest-" + ID + "/a.png", VOL}) {
+            check("ownsOnlyRunFolders: foreign " + path, !SafetyFolders.owns(fs, VOL, path));
+        }
+    }
+
     private static void trashedExpiryParses() {
         check("trashedExpiryParses", SafetyFolders.trashedExpiry(".trashed-1800000000-a.png", "a.png") == 1_800_000_000L
                 && SafetyFolders.trashedExpiry("a.png", "a.png") == -1
@@ -335,7 +348,7 @@ public final class SafetyTestCoreTest {
     }
 
     private static void reportCounts() {
-        SafetyReport r = new SafetyReport();
+        SafetyReport r = new SafetyReport(false);
         r.check("a", true, "unused");
         r.check("b", false, "why");
         r.skip("c", "no card");
@@ -360,6 +373,7 @@ public final class SafetyTestCoreTest {
         cleanupRefusesLinkedParent();
         cleanupDoesNotFollowLinks();
         leftoversIgnoreOtherNames();
+        ownsOnlyRunFolders();
         trashedExpiryParses();
         reportCounts();
         for (String failure : failures) System.out.println("FAIL " + failure);
