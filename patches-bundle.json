@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-15T16:48:53",
-  "description": "## [1.0.0-dev.45](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.44...v1.0.0-dev.45) (2026-12-15)\n\n### ✨ New Features\n\n* Offer undo for the last paste or send ([9249656](https://github.com/yak9909/FilesPlus/commit/924965651be48bb72ceb69f2b1b34f7486c06b41))\n\n### 🐛 Bug Fixes\n\n* Give an undone item its original name back and keep a newer paste's undo ([bcbff24](https://github.com/yak9909/FilesPlus/commit/bcbff2419bbf6824c9c80a66bc2008afb2718058))",
-  "download_url": "https://github.com/yak9909/FilesPlus/releases/download/v1.0.0-dev.45/patches-1.0.0-dev.45.mpp",
+  "created_at": "2026-12-16T13:00:11",
+  "description": "## [1.0.0-dev.46](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.45...v1.0.0-dev.46) (2026-12-16)\n\n### ✨ New Features\n\n* Add a safety test to the diagnostics ([31db81b](https://github.com/yak9909/FilesPlus/commit/31db81b92613db838a532578f77748a48cf16a79))\n\n### 🐛 Bug Fixes\n\n* Never delete a user's file that ended up in a safety test folder ([8db589c](https://github.com/yak9909/FilesPlus/commit/8db589c41d6ac09ebcc0b8507d3cafafa4ada3e2))",
+  "download_url": "https://github.com/yak9909/FilesPlus/releases/download/v1.0.0-dev.46/patches-1.0.0-dev.46.mpp",
   "signature_download_url": "",
-  "version": "1.0.0-dev.45"
+  "version": "1.0.0-dev.46"
 }

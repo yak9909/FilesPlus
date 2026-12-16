@@ -1,3 +1,13 @@
+## [1.0.0-dev.46](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.45...v1.0.0-dev.46) (2026-12-16)
+
+### ✨ New Features
+
+* Add a safety test to the diagnostics ([31db81b](https://github.com/yak9909/FilesPlus/commit/31db81b92613db838a532578f77748a48cf16a79))
+
+### 🐛 Bug Fixes
+
+* Never delete a user's file that ended up in a safety test folder ([8db589c](https://github.com/yak9909/FilesPlus/commit/8db589c41d6ac09ebcc0b8507d3cafafa4ada3e2))
+
 ## [1.0.0-dev.45](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.44...v1.0.0-dev.45) (2026-12-15)
 
 ### ✨ New Features
