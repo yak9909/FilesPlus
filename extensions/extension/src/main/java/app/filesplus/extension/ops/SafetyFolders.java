@@ -1,0 +1,165 @@
+package app.filesplus.extension.ops;
+
+import java.io.IOException;
+import java.nio.file.DirectoryNotEmptyException;
+import java.nio.file.FileAlreadyExistsException;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * The folders of one safety test run (DESIGN 10.13): a hidden one, {@code <volume>/.FilesPlus/selftest/<id>}, and
+ * one that the media scanner sees, {@code <volume>/Pictures/FilesPlus-selftest-<id>}. {@link #remove} is the only
+ * recursive delete outside the trash (I5) and accepts nothing but these two exact paths.
+ */
+public final class SafetyFolders {
+    private static final String ID = "[0-9]{8}-[0-9]{6}-[0-9a-f]{6}";
+    private static final String DATA = ".FilesPlus";
+    private static final String HIDDEN = "selftest";
+    private static final String PICTURES = "Pictures";
+    public static final String PREFIX = "FilesPlus-selftest-";
+
+    private SafetyFolders() {}
+
+    public static String runId(long millis, int random) {
+        return new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date(millis))
+                + "-" + String.format(Locale.ROOT, "%06x", random & 0xffffff);
+    }
+
+    public static String hidden(Fs fs, String root, String id) { return fs.child(hiddenParent(fs, root), id); }
+
+    public static String visible(Fs fs, String root, String id) { return fs.child(fs.child(root, PICTURES), PREFIX + id); }
+
+    private static String hiddenParent(Fs fs, String root) { return fs.child(fs.child(root, DATA), HIDDEN); }
+
+    /** Makes the hidden folder, with {@code .FilesPlus/.nomedia} first so nothing in it is ever scanned as media. */
+    public static void createHidden(Fs fs, String root, String id) throws IOException {
+        String data = fs.child(root, DATA);
+        ensure(fs, data);
+        try (Fs.Writer ignored = fs.createExclusive(fs.child(data, ".nomedia"))) {
+            // An empty marker is enough.
+        } catch (FileAlreadyExistsException ignored) {
+            // The volume already has a marker.
+        }
+        ensure(fs, hiddenParent(fs, root));
+        fs.mkdir(hidden(fs, root, id));
+    }
+
+    /** Makes the visible folder. True when {@code Pictures} itself had to be made, see {@link #finish}. */
+    public static boolean createVisible(Fs fs, String root, String id) throws IOException {
+        boolean made = ensure(fs, fs.child(root, PICTURES));
+        fs.mkdir(visible(fs, root, id));
+        return made;
+    }
+
+    private static boolean ensure(Fs fs, String folder) throws IOException {
+        Fs.Stat stat = fs.lstat(folder);
+        if (stat == null) {
+            fs.mkdir(folder);
+            return true;
+        }
+        if (stat.type != Fs.Type.DIRECTORY) throw new IOException("Not a folder: " + folder);
+        return false;
+    }
+
+    /** Folders that runs left behind on this volume (an earlier process was stopped). */
+    public static List<String> leftovers(Fs fs, String root) throws IOException {
+        List<String> found = new ArrayList<>();
+        collect(fs, root, hiddenParent(fs, root), ID, found);
+        collect(fs, root, fs.child(root, PICTURES), PREFIX + ID, found);
+        return found;
+    }
+
+    private static void collect(Fs fs, String root, String parent, String pattern, List<String> found)
+            throws IOException {
+        if (!realFolders(fs, root, parent)) return;
+        List<String> names = new ArrayList<>(fs.list(parent));
+        Collections.sort(names);
+        for (String name : names) {
+            if (!name.matches(pattern)) continue;
+            Fs.Stat stat = fs.lstat(fs.child(parent, name));
+            if (stat != null && stat.type == Fs.Type.DIRECTORY) found.add(fs.child(parent, name));
+        }
+    }
+
+    /** True when {@code folder} (directly or one level below {@code root}) and what leads to it are real folders. */
+    private static boolean realFolders(Fs fs, String root, String folder) throws IOException {
+        if (!directory(fs, root) || !directory(fs, folder)) return false;
+        return !folder.equals(hiddenParent(fs, root)) || directory(fs, fs.child(root, DATA));
+    }
+
+    private static boolean directory(Fs fs, String path) throws IOException {
+        Fs.Stat stat = fs.lstat(path);
+        return stat != null && stat.type == Fs.Type.DIRECTORY;
+    }
+
+    /**
+     * Deletes one run folder with everything in it and returns the number of entries removed (0 when it does not
+     * exist). Refuses every other path. Links are removed, never followed; another mount is never entered.
+     */
+    public static int remove(Fs fs, String root, String path) throws IOException {
+        String name = path.substring(path.lastIndexOf('/') + 1);
+        String parent;
+        if (name.matches(ID) && path.equals(hidden(fs, root, name))) {
+            parent = hiddenParent(fs, root);
+        } else if (name.matches(PREFIX + ID) && path.equals(fs.child(fs.child(root, PICTURES), name))) {
+            parent = fs.child(root, PICTURES);
+        } else {
+            throw new IOException("Not a folder of the safety test: " + path);
+        }
+        if (fs.lstat(path) == null) return 0;
+        if (!realFolders(fs, root, parent)) throw new IOException("Linked folder: " + parent);
+        Fs.Stat stat = fs.lstat(path);
+        if (stat.type != Fs.Type.DIRECTORY) throw new IOException("Not a folder: " + path);
+        return delete(fs, path, stat, stat.device);
+    }
+
+    private static int delete(Fs fs, String path, Fs.Stat stat, long device) throws IOException {
+        if (stat.device != device) throw new IOException("Another mount: " + path);
+        if (stat.type != Fs.Type.DIRECTORY) {
+            fs.unlink(path);
+            return 1;
+        }
+        int removed = 1;
+        // The open handle keeps the children in this folder even if its name is replaced meanwhile.
+        try (Fs.Directory handle = fs.openDirectory(path, stat)) {
+            for (String name : new ArrayList<>(fs.list(handle.path()))) {
+                String child = fs.child(handle.path(), name);
+                Fs.Stat current = fs.lstat(child);
+                if (current != null) removed += delete(fs, child, current, device);
+            }
+        }
+        fs.rmdir(path);
+        return removed;
+    }
+
+    /**
+     * Removes the shared parents again when they are empty: {@code .FilesPlus/selftest}, and {@code Pictures} if
+     * this run made it. {@code .FilesPlus/.nomedia} stays: the trash relies on it.
+     */
+    public static void finish(Fs fs, String root, boolean madePictures) throws IOException {
+        removeEmpty(fs, hiddenParent(fs, root));
+        if (madePictures) removeEmpty(fs, fs.child(root, PICTURES));
+    }
+
+    private static void removeEmpty(Fs fs, String folder) throws IOException {
+        if (!directory(fs, folder) || !fs.list(folder, 1).isEmpty()) return;
+        try {
+            fs.rmdir(folder);
+        } catch (DirectoryNotEmptyException ignored) {
+            // Something arrived meanwhile: the folder is in use.
+        }
+    }
+
+    /** The expiry in seconds of a MediaStore trash name {@code .trashed-<seconds>-<original>}, or -1. */
+    public static long trashedExpiry(String fileName, String original) {
+        String suffix = "-" + original;
+        if (!fileName.startsWith(".trashed-") || !fileName.endsWith(suffix)
+                || fileName.length() <= ".trashed-".length() + suffix.length()) return -1;
+        String seconds = fileName.substring(".trashed-".length(), fileName.length() - suffix.length());
+        return seconds.matches("[0-9]{1,12}") ? Long.parseLong(seconds) : -1;
+    }
+}
