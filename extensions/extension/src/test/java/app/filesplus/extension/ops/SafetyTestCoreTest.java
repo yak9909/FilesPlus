@@ -230,12 +230,14 @@ public final class SafetyTestCoreTest {
         boolean made = SafetyFolders.createVisible(fs, VOL, ID);
         String hidden = SafetyFolders.hidden(fs, VOL, ID);
         String visible = SafetyFolders.visible(fs, VOL, ID);
-        fs.dirs(hidden + "/x/y");
-        fs.file(hidden + "/x/y/f", "f");
-        fs.file(visible + "/.trashed-1800000000-a.png", "a");
+        fs.dirs(hidden + "/copy-to");
+        fs.file(hidden + "/copy-to/file.bin", "f");
+        fs.file(hidden + "/speed.bin", "f");
+        fs.dirs(visible + "/trash");
+        fs.file(visible + "/trash/.trashed-1800000000-t.png", "a");
         check("createVisible reports an existing Pictures", !made);
-        check("cleanupRemovesOnlyTheRun: counts", SafetyFolders.remove(fs, VOL, hidden) == 4
-                && SafetyFolders.remove(fs, VOL, visible) == 2);
+        check("cleanupRemovesOnlyTheRun: counts", SafetyFolders.remove(fs, VOL, hidden).removed == 4
+                && SafetyFolders.remove(fs, VOL, visible).removed == 3);
         SafetyFolders.finish(fs, VOL, made);
         check("cleanupRemovesOnlyTheRun: rest stays", fs.has(VOL + "/.FilesPlus/trash/op/keep")
                 && fs.has(VOL + "/.FilesPlus/.nomedia") && fs.has(VOL + "/Pictures/mine.jpg")
@@ -246,7 +248,7 @@ public final class SafetyTestCoreTest {
         SafetyFolders.remove(bare, SD, SafetyFolders.visible(bare, SD, ID));
         SafetyFolders.finish(bare, SD, created);
         check("a Pictures folder the test made goes away", created && !bare.has(SD + "/Pictures"));
-        check("removing a missing run is nothing", SafetyFolders.remove(bare, SD, SafetyFolders.visible(bare, SD, ID)) == 0);
+        check("removing a missing run is nothing", SafetyFolders.remove(bare, SD, SafetyFolders.visible(bare, SD, ID)).removed == 0);
     }
 
     private static void cleanupRefusesForeignPaths() throws Exception {
@@ -273,42 +275,70 @@ public final class SafetyTestCoreTest {
     }
 
     private static void cleanupRefusesLinkedParent() throws Exception {
-        for (String parent : new String[]{"/Pictures", "/Pictures/FilesPlus-selftest-" + ID}) {
+        String[][] cases = {{"/Pictures", "v"}, {"/Pictures/FilesPlus-selftest-" + ID, "v"}, {"/.FilesPlus", "h"},
+                {"/.FilesPlus/selftest", "h"}, {"/.FilesPlus/selftest/" + ID, "h"}};
+        for (String[] one : cases) {
             MemFs fs = volumes();
-            fs.dirs(VOL + "/Pictures/FilesPlus-selftest-" + ID);
-            fs.file(VOL + "/Pictures/FilesPlus-selftest-" + ID + "/f", "f");
-            fs.put(VOL + parent, Fs.Type.LINK);
+            String folder = one[1].equals("v") ? SafetyFolders.visible(fs, VOL, ID) : SafetyFolders.hidden(fs, VOL, ID);
+            fs.dirs(folder + "/trash");
+            fs.file(folder + "/speed.bin", "f");
+            fs.file(folder + "/trash/t.png", "f");
+            fs.put(VOL + one[0], Fs.Type.LINK);
+            int before = fs.nodes.size();
             boolean refused = false;
             try {
-                SafetyFolders.remove(fs, VOL, SafetyFolders.visible(fs, VOL, ID));
+                SafetyFolders.remove(fs, VOL, folder);
             } catch (IOException e) {
                 refused = true;
             }
-            check("cleanupRefusesLinkedParent " + parent, refused
-                    && fs.has(VOL + "/Pictures/FilesPlus-selftest-" + ID + "/f"));
+            check("cleanupRefusesLinkedParent " + one[0], refused && fs.nodes.size() == before
+                    && SafetyFolders.leftovers(fs, VOL).isEmpty());
         }
     }
 
-    private static void cleanupDoesNotFollowLinks() throws Exception {
+    /** I7: whatever the test did not make itself stays, with the folders that lead to it. */
+    private static void cleanupKeepsWhatItDidNotMake() throws Exception {
         MemFs fs = volumes();
         SafetyFolders.createVisible(fs, VOL, ID);
+        SafetyFolders.createHidden(fs, VOL, ID);
         String visible = SafetyFolders.visible(fs, VOL, ID);
-        fs.dirs(VOL + "/DCIM");
-        fs.file(VOL + "/DCIM/photo.jpg", "photo");
+        String hidden = SafetyFolders.hidden(fs, VOL, ID);
+        fs.dirs(visible + "/file-to");
+        fs.file(visible + "/file-to/a.png", "made");
+        fs.file(visible + "/file-to/holiday.jpg", "mine");
+        fs.file(visible + "/a.png", "mine, known name in another place");
         fs.put(visible + "/link", Fs.Type.LINK);
-        int removed = SafetyFolders.remove(fs, VOL, visible);
-        check("cleanupDoesNotFollowLinks", removed == 2 && !fs.has(visible) && fs.has(VOL + "/DCIM/photo.jpg"));
-
-        SafetyFolders.createVisible(fs, VOL, ID);
         fs.nodes.put(visible + "/mount", new Node(Fs.Type.DIRECTORY, 999, 9));
-        fs.nodes.put(visible + "/mount/photo.jpg", new Node(Fs.Type.FILE, 998, 9));
-        boolean refused = false;
-        try {
-            SafetyFolders.remove(fs, VOL, visible);
-        } catch (IOException e) {
-            refused = true;
+        fs.nodes.put(visible + "/mount/t.png", new Node(Fs.Type.FILE, 998, 9));
+        fs.dirs(visible + "/hide");
+        fs.file(visible + "/hide/h.png", "made");
+        fs.dirs(hidden + "/hide");
+        fs.file(hidden + "/hide/h.png", "made");
+        fs.file(hidden + "/hide/late.jpg", "mine, moved along with the folder");
+        SafetyFolders.Removal shown = SafetyFolders.remove(fs, VOL, visible);
+        SafetyFolders.Removal moved = SafetyFolders.remove(fs, VOL, hidden);
+        check("cleanupKeepsWhatItDidNotMake: kept " + shown.kept + moved.kept, shown.kept.equals(Arrays.asList(
+                visible + "/a.png", visible + "/file-to/holiday.jpg", visible + "/link", visible + "/mount"))
+                && moved.kept.equals(Arrays.asList(hidden + "/hide/late.jpg")));
+        check("cleanupKeepsWhatItDidNotMake: still there", fs.has(visible + "/file-to/holiday.jpg")
+                && fs.has(visible + "/a.png") && fs.has(visible + "/link") && fs.has(visible + "/mount/t.png")
+                && fs.has(hidden + "/hide/late.jpg"));
+        check("cleanupKeepsWhatItDidNotMake: own files gone", !fs.has(visible + "/file-to/a.png")
+                && !fs.has(visible + "/hide") && !fs.has(hidden + "/hide/h.png"));
+    }
+
+    /** The list of own names covers everything the scenes leave, whether they end or break off. */
+    private static void cleanupRemovesWhatTheScenesMake() throws Exception {
+        MemFs fs = volumes();
+        scenes(fs, fs, true);
+        String part = SafetyFolders.hidden(fs, SD, ID) + "/copy-to/.filesplus-0123456789abcdef0123456789abcdef-0.part";
+        fs.file(part, "stopped");
+        boolean clean = true;
+        for (String root : new String[]{VOL, SD}) {
+            String hidden = SafetyFolders.hidden(fs, root, ID);
+            clean &= SafetyFolders.remove(fs, root, hidden).kept.isEmpty() && !fs.has(hidden);
         }
-        check("cleanup does not enter another mount", refused && fs.has(visible + "/mount/photo.jpg"));
+        check("cleanupRemovesWhatTheScenesMake", clean);
     }
 
     private static void leftoversIgnoreOtherNames() throws Exception {
@@ -371,7 +401,8 @@ public final class SafetyTestCoreTest {
         cleanupRemovesOnlyTheRun();
         cleanupRefusesForeignPaths();
         cleanupRefusesLinkedParent();
-        cleanupDoesNotFollowLinks();
+        cleanupKeepsWhatItDidNotMake();
+        cleanupRemovesWhatTheScenesMake();
         leftoversIgnoreOtherNames();
         ownsOnlyRunFolders();
         trashedExpiryParses();

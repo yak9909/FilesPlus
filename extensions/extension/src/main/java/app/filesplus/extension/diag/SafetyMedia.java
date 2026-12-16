@@ -104,7 +104,8 @@ final class SafetyMedia {
         scanned = scan(before);
         // TabMove reads the children MediaStore knows before the rename, then scans the old and the new paths.
         List<String> known = FolderTrash.mediaPathsOf(app, new File(folder));
-        moved = SafetyScenes.transfer(fs, journal, Journal.PathKind.RENAME, folder, place.volume, place.removable,
+        // No source volume: if the rename ever fell back to a copy, the engine must not use the real trash.
+        moved = SafetyScenes.transfer(fs, journal, Journal.PathKind.RENAME, folder, null, place.removable,
                 destination, place.volume, place.removable);
         String renamed = fs.child(destination, "F");
         report.info(name + tr("（直後の行）", " (rows right after)"),
@@ -313,30 +314,33 @@ final class SafetyMedia {
         return query;
     }
 
-    private static List<Row> testRows(Context app, Fs fs, String volume) throws IOException {
+    /** Rows in the test's folders whose file is gone. A file that was kept keeps its row. */
+    private static List<Row> staleRows(Context app, Fs fs, String volume) throws IOException {
         List<Row> rows = query(app, "_data LIKE ? ESCAPE '\\'", like(volume + "/Pictures/" + SafetyFolders.PREFIX));
         rows.addAll(query(app, "_data LIKE ? ESCAPE '\\'", like(volume + "/.FilesPlus/selftest/")));
         rows.removeIf(row -> !SafetyFolders.owns(fs, volume, row.path));
         // The parents that finish() removed again have rows of their own.
         for (String parent : SafetyFolders.parents(fs, volume)) {
-            if (fs.lstat(parent) == null) rows.addAll(query(app, "_data = ?", parent));
+            rows.addAll(query(app, "_data = ?", parent));
         }
-        return rows;
+        List<Row> stale = new ArrayList<>();
+        for (Row row : rows) if (fs.lstat(row.path) == null) stale.add(row);
+        return stale;
     }
 
     /**
-     * Drops the rows of deleted test folders on one volume and returns how many are left. Scanning a missing path
+     * Drops the rows of deleted test files on one volume and returns how many of them are left. Scanning a missing path
      * removes its row; only a row that survives this is deleted by id, and only while its file is gone (I8).
      */
     static int removeRows(Context app, Fs fs, String volume) throws Exception {
         List<String> paths = new ArrayList<>();
-        for (Row row : testRows(app, fs, volume)) paths.add(row.path);
+        for (Row row : staleRows(app, fs, volume)) paths.add(row.path);
         scan(app, paths);
-        for (Row row : testRows(app, fs, volume)) {
+        for (Row row : staleRows(app, fs, volume)) {
             if (fs.lstat(row.path) == null) {
                 app.getContentResolver().delete(ContentUris.withAppendedId(FILES, row.id), null, null);
             }
         }
-        return testRows(app, fs, volume).size();
+        return staleRows(app, fs, volume).size();
     }
 }

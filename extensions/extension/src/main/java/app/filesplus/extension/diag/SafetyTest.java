@@ -63,7 +63,7 @@ public final class SafetyTest {
         }
     }
 
-    /** {@code done} gets the report on the main thread. */
+    /** {@code done} gets the report on the main thread. The report is also kept, see {@link #lastReport}. */
     public static Start start(Context context, boolean japanese, Consumer<String> done) {
         Context app = context.getApplicationContext();
         if (MoveQueue.pasting()) return Start.PASTING;
@@ -81,7 +81,8 @@ public final class SafetyTest {
                 String text = report.text();
                 DiagLog.i(AREA, "Safety test:\n" + text);
                 app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                        .putLong("at", System.currentTimeMillis()).putString("counts", report.counts()).apply();
+                        .putLong("at", System.currentTimeMillis()).putString("counts", report.counts())
+                        .putString("text", text).apply();
                 RUNNING.set(false);
                 new Handler(Looper.getMainLooper()).post(() -> done.accept(text));
             }, "ModKit-safety-test").start();
@@ -99,6 +100,11 @@ public final class SafetyTest {
         long at = prefs.getLong("at", 0);
         return at == 0 ? null : new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(new Date(at))
                 + "  " + prefs.getString("counts", "");
+    }
+
+    /** The whole report of the last run, or null. */
+    public static String lastReport(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("text", null);
     }
 
     private static void run(Context app, SafetyReport report) throws Exception {
@@ -137,7 +143,11 @@ public final class SafetyTest {
         for (Volume volume : volumes) {
             try {
                 List<String> folders = SafetyFolders.leftovers(fs, volume.root);
-                for (String folder : folders) removed += SafetyFolders.remove(fs, volume.root, folder);
+                for (String folder : folders) {
+                    SafetyFolders.Removal removal = SafetyFolders.remove(fs, volume.root, folder);
+                    removed += removal.removed;
+                    reportKept(removal, report);
+                }
                 SafetyMedia.removeRows(app, fs, volume.root);
             } catch (Exception e) {
                 DiagLog.e(AREA, "Cannot remove the leftovers on " + volume.root, e);
@@ -148,6 +158,13 @@ public final class SafetyTest {
             report.info(report.tr("前回の残りを片付けた", "leftovers of an earlier run removed"),
                     removed + report.tr(" 件", ""));
         }
+    }
+
+    /** Files someone else put into a test folder are never deleted; the user is told where they are. */
+    private static void reportKept(SafetyFolders.Removal removal, SafetyReport report) {
+        if (removal.kept.isEmpty()) return;
+        report.check(report.tr("テストの一時フォルダに、テストが作っていないものがあるので残した",
+                "kept what the test did not make in its temporary folder"), false, removal.kept.toString());
     }
 
     private static void prepare(Fs fs, Volume volume, String id, SafetyReport report) {
@@ -222,7 +239,7 @@ public final class SafetyTest {
     private static void checks(Context app, Fs fs, List<Volume> volumes, String id, SafetyReport report) {
         Volume internal = volumes.get(0);
         if (!internal.usable) {
-            report.skip(report.tr("貼り付けの部品と MediaStore", "paste engine and MediaStore"),
+            report.skip(report.tr("貼り付けの部品と MediaStore（SD カードの分も）", "paste engine and MediaStore (SD card too)"),
                     report.tr("内部ストレージに書けない", "internal storage is not usable"));
             return;
         }
@@ -264,11 +281,23 @@ public final class SafetyTest {
         for (Volume volume : volumes) {
             String name = volume.label + report.tr("後片付け: 残りなし", "cleanup: nothing left");
             String problem = null;
-            // Each folder on its own: one that cannot be removed must not keep the other.
+            try {
+                Fs.Stat root = fs.lstat(volume.root);
+                if (root == null || root.type != Fs.Type.DIRECTORY) problem = "";
+            } catch (IOException e) {
+                problem = "";
+            }
+            if (problem != null) {
+                report.check(name, false, report.tr("ボリュームが外れた。残りは、つなぎ直して次のテストを始めたときに消す",
+                        "the volume is gone; the next test removes the rest once it is back"));
+                continue;
+            }
+            // Each step on its own: one that fails must not keep the others from running.
             for (String folder : new String[]{SafetyFolders.visible(fs, volume.root, id),
                     SafetyFolders.hidden(fs, volume.root, id)}) {
                 try {
-                    SafetyFolders.remove(fs, volume.root, folder);
+                    reportKept(SafetyFolders.remove(fs, volume.root, folder), report);
+                    if (fs.lstat(folder) != null) problem = folder;
                 } catch (Exception e) {
                     DiagLog.e(AREA, "Cannot remove " + folder, e);
                     problem = e.toString();
@@ -276,11 +305,15 @@ public final class SafetyTest {
             }
             try {
                 SafetyFolders.finish(fs, volume.root, volume.madePictures);
-                int rows = SafetyMedia.removeRows(app, fs, volume.root);
-                List<String> left = SafetyFolders.leftovers(fs, volume.root);
-                if (rows > 0 || !left.isEmpty()) problem = rows + " row(s), " + left;
             } catch (Exception e) {
-                DiagLog.e(AREA, "Cannot finish the cleanup on " + volume.root, e);
+                DiagLog.e(AREA, "Cannot remove the empty parents on " + volume.root, e);
+                problem = e.toString();
+            }
+            try {
+                int rows = SafetyMedia.removeRows(app, fs, volume.root);
+                if (rows > 0) problem = rows + " MediaStore row(s)";
+            } catch (Exception e) {
+                DiagLog.e(AREA, "Cannot remove the rows on " + volume.root, e);
                 problem = e.toString();
             }
             report.check(name, problem == null, problem);

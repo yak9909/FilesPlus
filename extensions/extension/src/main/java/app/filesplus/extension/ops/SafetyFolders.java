@@ -1,7 +1,6 @@
 package app.filesplus.extension.ops;
 
 import java.io.IOException;
-import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.FileAlreadyExistsException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -10,11 +9,13 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * The folders of one safety test run (DESIGN 10.13): a hidden one, {@code <volume>/.FilesPlus/selftest/<id>}, and
  * one that the media scanner sees, {@code <volume>/Pictures/FilesPlus-selftest-<id>}. {@link #remove} is the only
- * recursive delete outside the trash (I5) and accepts nothing but these two exact paths.
+ * recursive delete outside the trash (I5). It accepts nothing but these two exact paths and, because a run that was
+ * stopped leaves folders the user can put files into, deletes only files the test itself makes (I7).
  */
 public final class SafetyFolders {
     private static final String ID = "[0-9]{8}-[0-9]{6}-[0-9a-f]{6}";
@@ -22,6 +23,17 @@ public final class SafetyFolders {
     private static final String HIDDEN = "selftest";
     private static final String PICTURES = "Pictures";
     public static final String PREFIX = "FilesPlus-selftest-";
+    private static final String PART = "\\.filesplus-[0-9a-f]{32}-[0-9]+\\.part";
+    /** Every file the test or the engine makes for it, relative to a run folder. Anything else is not ours. */
+    private static final Pattern OWN_HIDDEN = Pattern.compile("speed\\.bin"
+            + "|journal/([0-9]{8}\\.jsonl|[0-9a-f]{32}-[0-9]+\\.list)"
+            + "|(copy|broken|taken|intruded)-from/file\\.bin"
+            + "|(copy|move|broken|taken|intruded)-to/(file\\.bin|file \\(1\\)\\.bin|" + PART + ")"
+            + "|vol/in/file\\.bin|vol/\\.FilesPlus/\\.nomedia"
+            + "|vol/\\.FilesPlus/trash/[0-9a-f]{32}-[0-9]+/(file\\.bin|manifest\\.json(\\.tmp)?)"
+            + "|hide/h\\.png");
+    private static final Pattern OWN_VISIBLE = Pattern.compile("file-from/a\\.png|file-to/(a\\.png|" + PART + ")"
+            + "|folder-(from|to)/F/[bc]\\.png|trash/(\\.trashed-[0-9]+-)?t\\.png|hide/h\\.png");
 
     private SafetyFolders() {}
 
@@ -97,44 +109,64 @@ public final class SafetyFolders {
         return stat != null && stat.type == Fs.Type.DIRECTORY;
     }
 
+    /** What {@link #remove} did. */
+    public static final class Removal {
+        public int removed;
+        /** Entries that are not from the test and were left in place. */
+        public final List<String> kept = new ArrayList<>();
+    }
+
     /**
-     * Deletes one run folder with everything in it and returns the number of entries removed (0 when it does not
-     * exist). Refuses every other path. Links are removed, never followed; another mount is never entered.
+     * Deletes what the test made in one run folder, and the folders this leaves empty. Refuses every other path.
+     * Files with other names, links and other mounts stay, with the folders that lead to them.
      */
-    public static int remove(Fs fs, String root, String path) throws IOException {
+    public static Removal remove(Fs fs, String root, String path) throws IOException {
         String name = path.substring(path.lastIndexOf('/') + 1);
         String parent;
+        Pattern own;
         if (name.matches(ID) && path.equals(hidden(fs, root, name))) {
             parent = hiddenParent(fs, root);
+            own = OWN_HIDDEN;
         } else if (name.matches(PREFIX + ID) && path.equals(fs.child(fs.child(root, PICTURES), name))) {
             parent = fs.child(root, PICTURES);
+            own = OWN_VISIBLE;
         } else {
             throw new IOException("Not a folder of the safety test: " + path);
         }
-        if (fs.lstat(path) == null) return 0;
-        if (!realFolders(fs, root, parent)) throw new IOException("Linked folder: " + parent);
+        Removal removal = new Removal();
         Fs.Stat stat = fs.lstat(path);
+        if (stat == null && fs.lstat(parent) == null) return removal;
+        if (!realFolders(fs, root, parent)) throw new IOException("Linked folder: " + parent);
+        if (stat == null) return removal;
         if (stat.type != Fs.Type.DIRECTORY) throw new IOException("Not a folder: " + path);
-        return delete(fs, path, stat, stat.device);
+        deleteFolder(fs, path, path, "", stat, own, removal);
+        return removal;
     }
 
-    private static int delete(Fs fs, String path, Fs.Stat stat, long device) throws IOException {
-        if (stat.device != device) throw new IOException("Another mount: " + path);
-        if (stat.type != Fs.Type.DIRECTORY) {
-            fs.unlink(path);
-            return 1;
-        }
-        int removed = 1;
+    /** {@code path} may lead through an open handle; {@code shown} is the same folder by its real name. */
+    private static void deleteFolder(Fs fs, String path, String shown, String relative, Fs.Stat stat, Pattern own,
+                                     Removal removal) throws IOException {
+        int kept = removal.kept.size();
         // The open handle keeps the children in this folder even if its name is replaced meanwhile.
         try (Fs.Directory handle = fs.openDirectory(path, stat)) {
             for (String name : new ArrayList<>(fs.list(handle.path()))) {
                 String child = fs.child(handle.path(), name);
+                String real = fs.child(shown, name);
                 Fs.Stat current = fs.lstat(child);
-                if (current != null) removed += delete(fs, child, current, device);
+                if (current == null) continue;
+                if (current.type == Fs.Type.DIRECTORY && current.device == stat.device) {
+                    deleteFolder(fs, child, real, relative + name + "/", current, own, removal);
+                } else if (current.type == Fs.Type.FILE && own.matcher(relative + name).matches()) {
+                    fs.unlink(child);
+                    removal.removed++;
+                } else {
+                    removal.kept.add(real);
+                }
             }
         }
+        if (removal.kept.size() > kept) return;
         fs.rmdir(path);
-        return removed;
+        removal.removed++;
     }
 
     /**
@@ -155,8 +187,9 @@ public final class SafetyFolders {
         if (!directory(fs, folder) || !fs.list(folder, 1).isEmpty()) return;
         try {
             fs.rmdir(folder);
-        } catch (DirectoryNotEmptyException ignored) {
+        } catch (IOException e) {
             // Something arrived meanwhile: the folder is in use.
+            if (fs.list(folder, 1).isEmpty()) throw e;
         }
     }
 

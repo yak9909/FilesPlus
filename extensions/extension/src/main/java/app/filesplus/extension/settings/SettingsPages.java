@@ -783,19 +783,37 @@ public final class SettingsPages {
             }));
         })));
         bridge.addTo(screen, row);
+        safetyRow = row;
+        safetyPage = new WeakReference<>(this);
+        String lastResult = tr("前回の安全確認テストの結果", "Last safety test result");
+        row(screen, lastResult, null, () -> {
+            String text = SafetyTest.lastReport(activity);
+            if (text == null) toast(tr("まだありません", "None yet"));
+            else report(lastResult, text, true);
+        });
+    }
+
+    /** The newest diagnostics page: a rotated screen gets the result of the test its predecessor started. */
+    private static WeakReference<SettingsPages> safetyPage = new WeakReference<>(null);
+    private Object safetyRow;
+
+    private static void safetyTestDone(Context app, boolean japanese, String title, String text) {
+        SettingsPages page = safetyPage.get();
+        if (page == null || page.activity.isFinishing() || page.activity.isDestroyed()) {
+            Toast.makeText(app, japanese ? "安全確認テストが終わりました。結果は 診断 →「前回の安全確認テストの結果」にあります"
+                    : "Safety test finished. See Diagnostics → Last safety test result", Toast.LENGTH_LONG).show();
+            return;
+        }
+        page.safely(() -> {
+            page.bridge.setSummary(page.safetyRow, SafetyTest.lastSummary(app, japanese));
+            page.report(title, text, true);
+        });
     }
 
     private void startSafetyTest(String title, Object row) {
         Context app = activity.getApplicationContext();
-        SafetyTest.Start start = SafetyTest.start(app, japanese, text -> safely(() -> {
-            if (activity.isFinishing() || activity.isDestroyed()) {
-                Toast.makeText(app, tr("安全確認テストが終わりました。結果は 診断 → ログ にあります",
-                        "Safety test finished. See Diagnostics → Log"), Toast.LENGTH_LONG).show();
-                return;
-            }
-            bridge.setSummary(row, SafetyTest.lastSummary(app, japanese));
-            report(title, text, true);
-        }));
+        boolean ja = japanese;
+        SafetyTest.Start start = SafetyTest.start(app, ja, text -> safetyTestDone(app, ja, title, text));
         if (start == SafetyTest.Start.STARTED) bridge.setSummary(row, SafetyTest.lastSummary(app, japanese));
         toast(start == SafetyTest.Start.STARTED ? tr("テスト中…", "Testing…")
                 : start == SafetyTest.Start.RUNNING ? tr("テスト中です", "The test is already running")
