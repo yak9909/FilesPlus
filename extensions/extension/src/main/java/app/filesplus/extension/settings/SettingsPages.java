@@ -29,6 +29,7 @@ import app.filesplus.extension.browse.Category;
 import app.filesplus.extension.browse.StorageGridColumns;
 import app.filesplus.extension.browse.ViewSwitch;
 import app.filesplus.extension.clip.PasteSelfTest;
+import app.filesplus.extension.diag.SafetyTest;
 import app.filesplus.extension.clip.Clipboard;
 import app.filesplus.extension.move.DestinationHistory;
 import app.filesplus.extension.move.OperationJournal;
@@ -638,6 +639,7 @@ public final class SettingsPages {
                 tr("一時フォルダで、クリップボードと貼り付けの規則を確かめます",
                         "Checks the clipboard and the paste rules in a temporary folder"),
                 this::runPasteTest);
+        safetyTest();
         app.filesplus.extension.ops.PasteUndo.Record undo = app.filesplus.extension.ops.PasteUndo.last();
         row(screen, tr("直前の貼り付けを元に戻す", "Undo the last paste"),
                 undo == null ? tr("戻せる貼り付けはありません", "Nothing to undo")
@@ -756,6 +758,66 @@ public final class SettingsPages {
                 report(tr("貼り付けの判定テスト", "Paste rules test"), text, true);
             }));
         }, "ModKit-paste-test").start();
+    }
+
+    /** Safety test (DESIGN 10.13): asks first, because it writes about 100 MB to each volume for a moment. */
+    private void safetyTest() {
+        String title = tr("安全確認テスト", "Safety test");
+        String last = SafetyTest.lastSummary(activity, japanese);
+        Object row = preference(title, last != null ? last
+                : tr("この端末でコピー・移動・写真の一覧・ゴミ箱が正しく動くかと、速さを確かめます",
+                        "Checks copying, moving, the photo list and the trash on this phone, and measures speed"));
+        bridge.setClick(row, listener(bridge.clickType(), () -> safely(() -> {
+            Dialog dialog = bridge.dialog(activity, title, reportView(tr(
+                    "内部ストレージと SD カードに、それぞれ一時的に約 100 MB を書きます。写真のテスト用に「Pictures」に"
+                            + "一時フォルダを作り、終わったら全部消します。今あるファイルには触りません。1 分ほどかかります。",
+                    "Writes about 100 MB to the internal storage and the SD card for a moment, and makes a temporary folder "
+                            + "with test pictures in \"Pictures\". Everything is removed at the end; your files are not "
+                            + "touched. Takes about a minute.")), tr("開始", "Start"), tr("キャンセル", "Cancel"));
+            dialog.show();
+            View button = dialog.findViewById(android.R.id.button1);
+            if (button == null) { dialog.dismiss(); throw new IllegalStateException("Start button missing"); }
+            button.setOnClickListener(v -> safely(() -> {
+                dialog.dismiss();
+                startSafetyTest(title, row);
+            }));
+        })));
+        bridge.addTo(screen, row);
+        safetyRow = row;
+        safetyPage = new WeakReference<>(this);
+        String lastResult = tr("前回の安全確認テストの結果", "Last safety test result");
+        row(screen, lastResult, null, () -> {
+            String text = SafetyTest.lastReport(activity);
+            if (text == null) toast(tr("まだありません", "None yet"));
+            else report(lastResult, text, true);
+        });
+    }
+
+    /** The newest diagnostics page: a rotated screen gets the result of the test its predecessor started. */
+    private static WeakReference<SettingsPages> safetyPage = new WeakReference<>(null);
+    private Object safetyRow;
+
+    private static void safetyTestDone(Context app, boolean japanese, String title, String text) {
+        SettingsPages page = safetyPage.get();
+        if (page == null || page.activity.isFinishing() || page.activity.isDestroyed()) {
+            Toast.makeText(app, japanese ? "安全確認テストが終わりました。結果は 診断 →「前回の安全確認テストの結果」にあります"
+                    : "Safety test finished. See Diagnostics → Last safety test result", Toast.LENGTH_LONG).show();
+            return;
+        }
+        page.safely(() -> {
+            page.bridge.setSummary(page.safetyRow, SafetyTest.lastSummary(app, japanese));
+            page.report(title, text, true);
+        });
+    }
+
+    private void startSafetyTest(String title, Object row) {
+        Context app = activity.getApplicationContext();
+        boolean ja = japanese;
+        SafetyTest.Start start = SafetyTest.start(app, ja, text -> safetyTestDone(app, ja, title, text));
+        if (start == SafetyTest.Start.STARTED) bridge.setSummary(row, SafetyTest.lastSummary(app, japanese));
+        toast(start == SafetyTest.Start.STARTED ? tr("テスト中…", "Testing…")
+                : start == SafetyTest.Start.RUNNING ? tr("テスト中です", "The test is already running")
+                : tr("ほかの操作が終わってから始めてください", "Wait until the running paste has finished"));
     }
 
     private void addOriginalScreenTests() {
