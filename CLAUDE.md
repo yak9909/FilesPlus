@@ -30,6 +30,7 @@ Talk to the user in Japanese.
 - 2026-12-10 user: the emulator may be started (ART checks before merges are unblocked). GIF-as-video plan (option A) approved.
 
 Process (superpowers skills are installed; user rules below override the skills):
+- **Ask all open questions at once (user, 2026-12-16)**: gather every decision first, then one AskUserQuestion with up to 4 questions. Never one question per turn (each stop stalls the work). Overrides the brainstorming skill's one-at-a-time rule.
 - New feature with unclear requirements → `superpowers:brainstorming` (short). Items already specified in `DESIGN.md` skip it.
 - Multi-task feature → `superpowers:writing-plans`, saved to `docs/plans/YYYY-MM-DD-<name>.md` (user location). Keep plans small: tasks, files, interfaces — not code transcripts. During a multi-task plan keep a ledger in `.superpowers/sdd/` (git-ignored) in addition to `docs/HANDOFF.md`.
 - Completion → `superpowers:verification-before-completion`: never claim done/passing without fresh evidence (`bash scripts/build.sh --no-daemon` + `build/verify/` applying all patches to the original APK).
