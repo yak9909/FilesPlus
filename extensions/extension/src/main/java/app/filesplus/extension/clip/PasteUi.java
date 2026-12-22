@@ -346,7 +346,7 @@ final class PasteUi implements View.OnAttachStateChangeListener {
         ClipHooks.work(() -> {
             try {
                 // A large paste lifts the busy mark once the foreground service runs it (inFlight guards the sources).
-                MoveQueue.paste(app, request.snapshot, destination.folder(), destination.createIfMissing(),
+                MoveQueue.paste(app, request.snapshot, destination.destination(), destination.createIfMissing(),
                         new MoveQueue.PasteCallback() {
                             @Override public void onDone(MoveQueue.PasteResult result) { done(request); }
 
@@ -367,9 +367,8 @@ final class PasteUi implements View.OnAttachStateChangeListener {
     }
 
     private static String folderName(PasteTarget target) {
-        File folder = target == null ? null : target.folder();
-        if (folder == null) return "";
-        return folder.getName().isEmpty() ? folder.getPath() : folder.getName();
+        app.filesplus.extension.move.Destination folder = target == null ? null : target.destination();
+        return folder == null ? "" : folder.name(true);
     }
 
     static boolean japanese(Context context) {

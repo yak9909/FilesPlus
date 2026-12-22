@@ -510,7 +510,8 @@ public final class Journal {
         Job job = new Job(file, VerifiedCopy.newOpId(), owner, mode, destination, volume, removable, now, parent, sources);
         List<Object> items = new ArrayList<>();
         for (Item item : job.items) {
-            if (fs.lstat(item.temporary()) != null) throw new IOException("Temporary name already in use");
+            // On a server that would cost a round trip per item; the exclusive create finds a clash as well.
+            if (!fs.exclusiveRename(destination) && fs.lstat(item.temporary()) != null) throw new IOException("Temporary name already in use");
             Map<String, Object> entries = new LinkedHashMap<>();
             item.tree.forEach((key, value) -> entries.put(key, stat(value)));
             Map<String, Object> planned = fields("source", item.source, "volume", item.sourceVolume,

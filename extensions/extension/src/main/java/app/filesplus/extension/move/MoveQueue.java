@@ -18,16 +18,19 @@ import app.filesplus.extension.ops.JobGate;
 import app.filesplus.extension.ops.JobProgress;
 import app.filesplus.extension.ops.JobSize;
 import app.filesplus.extension.ops.Journal;
-import app.filesplus.extension.ops.LocalFs;
 import app.filesplus.extension.ops.OpService;
 import app.filesplus.extension.ops.PasteUndo;
 import app.filesplus.extension.ops.VerifiedCopy;
 import app.filesplus.extension.ops.VerifiedFolderMove;
+import app.filesplus.extension.smb.SmbErrors;
+import app.filesplus.extension.smb.SmbPlaces;
+import app.filesplus.extension.smb.SmbRoots;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -85,7 +88,9 @@ public final class MoveQueue {
     public static final class PasteResult {
         /** Non-null when nothing was started: the rule that refused the paste. */
         public PasteRules.Reason refused;
-        public File destination;
+        public Destination destination;
+        /** With {@link PasteRules.Reason#UNREACHABLE}: what the server or the network said. */
+        public String detail;
         public int moved;
         public int copied;
         /** Items that no longer existed (deleted or renamed elsewhere, SD card removed). */
@@ -131,18 +136,18 @@ public final class MoveQueue {
     /** One enqueue call: collects the results of its jobs and reports them once. */
     private static final class Batch {
         final Context app;
-        final File destination;
+        final Destination destination;
         final Done done;
         final PasteJob paste;
         int pending;
         final TabMove.Result moves = new TabMove.Result();
         boolean destinationLogged;
 
-        Batch(Context app, File destination, Done done, int pending) {
+        Batch(Context app, Destination destination, Done done, int pending) {
             this(app, destination, done, null, pending);
         }
 
-        Batch(Context app, File destination, Done done, PasteJob paste, int pending) {
+        Batch(Context app, Destination destination, Done done, PasteJob paste, int pending) {
             this.app = app;
             this.destination = destination;
             this.done = done;
@@ -191,7 +196,7 @@ public final class MoveQueue {
             for (int i = 0; i < ids.length; i++) {
                 if (!unique.containsKey(ids[i])) unique.put(ids[i], mimes != null && i < mimes.length ? mimes[i] : null);
             }
-            Batch batch = new Batch(context, destination, done, unique.size());
+            Batch batch = new Batch(context, Destination.of(destination), done, unique.size());
             List<Job> now = new ArrayList<>();
             int held = 0;
             synchronized (LOCK) {
@@ -289,8 +294,9 @@ public final class MoveQueue {
     private static void run(Job job) {
         TabMove.Result result = new TabMove.Result();
         try {
-            File destination = job.batch.destination;
-            if (!destination.isDirectory() || !destination.canWrite()) {
+            Destination destination = job.batch.destination;
+            // A server is asked item by item, so its folder is not looked at here.
+            if (!destination.remote() && (!destination.folder().isDirectory() || !destination.folder().canWrite())) {
                 boolean first;
                 synchronized (job.batch) {
                     first = !job.batch.destinationLogged;
@@ -311,7 +317,7 @@ public final class MoveQueue {
                 } else {
                     Batch batch = job.batch;
                     if (batch.paste == null) {
-                        result = TabMove.move(batch.app, paths, destination);
+                        result = TabMove.move(batch.app, paths, destination.folder());
                     } else {
                         // Only the immediate part (id 0) runs under the service and can be cancelled.
                         result = TabMove.transfer(batch.app, paths, batch.paste.record, batch.paste.copyJob,
@@ -340,6 +346,8 @@ public final class MoveQueue {
                 total.reasons.addAll(result.reasons);
                 total.hashStopped |= result.hashStopped;
                 total.sourceKept |= result.sourceKept;
+                total.server |= result.server;
+                if (result.serverError != null) total.serverError = result.serverError;
                 if (--batch.pending != 0) return;
             }
             if (batch.paste != null) {
@@ -347,7 +355,7 @@ public final class MoveQueue {
                 return;
             }
             if (total.moved > 0) DestinationHistory.record(batch.destination);
-            String summary = message(batch.destination, total.moved, total.skipped, total.failed);
+            String summary = message(batch.destination.folder(), total.moved, total.skipped, total.failed);
             boolean ja = "ja".equals(batch.app.getResources().getConfiguration().getLocales().get(0).getLanguage());
             toast(batch.app, withMoveNotes(summary, ja, total));
             if (batch.done != null) {
@@ -374,6 +382,11 @@ public final class MoveQueue {
         paste(app, state, dest, false, callback);
     }
 
+    public static void paste(Context app, Clipboard.State state, File dest, boolean createIfMissing,
+                             PasteCallback callback) {
+        paste(app, state, Destination.of(dest), createIfMissing, callback);
+    }
+
     /**
      * Pastes the clipboard items into {@code dest}, one batch on the single file thread. Returns at once;
      * the callback runs on the main thread when everything is done (items that play on the current preview page
@@ -385,7 +398,7 @@ public final class MoveQueue {
      * the remaining items. The destination becomes the "last pasted folder". With {@code createIfMissing} a missing
      * destination folder is created (one level, below an existing writable folder).
      */
-    public static void paste(Context app, Clipboard.State state, File dest, boolean createIfMissing,
+    public static void paste(Context app, Clipboard.State state, Destination dest, boolean createIfMissing,
                              PasteCallback callback) {
         PasteJob paste = new PasteJob(state, callback);
         paste.result.destination = dest;
@@ -438,10 +451,10 @@ public final class MoveQueue {
     }
 
     /** Runs on the file thread: re-checks the rules, drops missing items, defers playing ones, transfers the rest. */
-    private static void plan(Context context, PasteJob paste, File dest, boolean createIfMissing,
+    private static void plan(Context context, PasteJob paste, Destination dest, boolean createIfMissing,
                              List<ClipItem> claimed) {
         try {
-            PasteRules.Result check = PasteRules.check(paste.state, PasteTarget.ofFolder(dest, createIfMissing));
+            PasteRules.Result check = PasteRules.check(paste.state, PasteTarget.of(dest, createIfMissing));
             if (!check.ok) {
                 release(claimed);
                 paste.result.refused = check.reason;
@@ -468,9 +481,10 @@ public final class MoveQueue {
                 reportPaste(context, paste);
                 return;
             }
-            boolean large = JobSize.large(paste.budget.entries(), paste.budget.bytes());
+            // The time to a server depends on the network, not on the size: always show the progress and a cancel button.
+            boolean large = dest.remote() || JobSize.large(paste.budget.entries(), paste.budget.bytes());
             // The same large paste sent again within 10 s (a double tap after the busy mark was lifted) is ignored.
-            if (large && !GATE.admit("paste-" + paste.state.mode, presentPaths, dest.getPath(),
+            if (large && !GATE.admit("paste-" + paste.state.mode, presentPaths, dest.path,
                     SystemClock.elapsedRealtime())) {
                 release(claimed);
                 paste.result.busy += paste.present.size();
@@ -481,7 +495,11 @@ public final class MoveQueue {
             if (large) {
                 paste.gateKind = "paste-" + paste.state.mode;
                 paste.gateSources = presentPaths;
-                paste.gateDestination = dest.getPath();
+                paste.gateDestination = dest.path;
+            }
+            if (dest.remote()) {
+                SmbPlaces.retry(dest.path);
+                OperationJournal.settle(context, dest.path);
             }
             paste.record = OperationJournal.begin(context, dest, presentPaths, paste.state.mode == Clipboard.Mode.COPY,
                     PasteRules.maxEntries() + 1);
@@ -491,8 +509,7 @@ public final class MoveQueue {
                 if (item.pathKind != Journal.PathKind.RENAME) copyBytes += paste.budget.bytesOf(item.source);
             }
             if (copyBytes > 0) {
-                File probe = dest.isDirectory() ? dest : dest.getParentFile();
-                long missingBytes = JobSize.missingBytes(probe == null ? 0 : probe.getUsableSpace(), copyBytes);
+                long missingBytes = JobSize.missingBytes(freeSpace(dest), copyBytes);
                 if (missingBytes > 0) {
                     release(claimed);
                     paste.result.refused = PasteRules.Reason.NO_SPACE;
@@ -503,7 +520,8 @@ public final class MoveQueue {
                     return;
                 }
             }
-            if (!dest.isDirectory() && createIfMissing && !dest.mkdir() && !dest.isDirectory()) {
+            if (!dest.remote() && createIfMissing && !dest.folder().isDirectory() && !dest.folder().mkdir()
+                    && !dest.folder().isDirectory()) {
                 release(claimed);
                 paste.result.refused = PasteRules.Reason.NOT_WRITABLE;
                 for (Journal.Item item : paste.record.items) OperationJournal.fail(item, "DESTINATION_UNAVAILABLE");
@@ -565,8 +583,19 @@ public final class MoveQueue {
             release(claimed);
             TabMove.closeJournal(paste.record);
             paste.result.refused = PasteRules.Reason.NOT_WRITABLE;
+            if (dest.remote() && t instanceof IOException) {
+                paste.result.refused = PasteRules.Reason.UNREACHABLE;
+                paste.result.detail = t instanceof NoSuchFileException ? null
+                        : t instanceof SmbPlaces.Unreachable ? ((SmbPlaces.Unreachable) t).detail : SmbErrors.describe(t);
+            }
             reportPaste(context, paste);
         }
+    }
+
+    private static long freeSpace(Destination dest) throws IOException {
+        if (dest.remote()) return OperationJournal.FS.freeSpace(dest.path);
+        File probe = dest.folder().isDirectory() ? dest.folder() : dest.folder().getParentFile();
+        return probe == null ? 0 : probe.getUsableSpace();
     }
 
     /**
@@ -574,9 +603,9 @@ public final class MoveQueue {
      * caller is told the paste was accepted (so its busy mark can go; {@code inFlight} still guards the sources).
      * When the service cannot start, the paste runs on without a notification.
      */
-    private static void startForeground(Context context, PasteJob paste, File dest, int items, long bytes) {
+    private static void startForeground(Context context, PasteJob paste, Destination dest, int items, long bytes) {
         boolean ja = "ja".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage());
-        String folder = dest.getName().isEmpty() ? dest.getPath() : dest.getName();
+        String folder = dest.name(ja);
         boolean copy = paste.state.mode == Clipboard.Mode.COPY;
         String title = ja ? folder + (copy ? " にコピー中" : " へ移動中")
                 : (copy ? "Copying to " : "Moving to ") + folder;
@@ -652,7 +681,7 @@ public final class MoveQueue {
         try {
             Journal.Job record = paste.record;
             if (record == null) return;
-            PasteUndo.Record undo = PasteUndo.capture(new LocalFs(), record.id, record.destination,
+            PasteUndo.Record undo = PasteUndo.capture(OperationJournal.FS, record.id, record.destination,
                     PasteUndo.candidates(record));
             if (undo == null) return;
             PasteUndo.remember(undo, paste.undoGeneration);
@@ -663,13 +692,14 @@ public final class MoveQueue {
     }
 
     /** True when the item still exists at its old place and that place is not the destination folder. */
-    private static boolean stillThere(ClipItem item, File destination) {
+    private static boolean stillThere(ClipItem item, Destination destination) {
         try {
             File source = new File(item.path());
             if (!Files.exists(source.toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
+            if (destination.remote()) return true;
             File parent = source.getAbsoluteFile().getParentFile();
             return parent == null || !parent.getCanonicalPath().toLowerCase(Locale.ROOT)
-                    .equals(destination.getCanonicalPath().toLowerCase(Locale.ROOT));
+                    .equals(destination.folder().getCanonicalPath().toLowerCase(Locale.ROOT));
         } catch (IOException e) {
             return true; // Cannot tell: keep it so the user can try again.
         }
@@ -678,18 +708,22 @@ public final class MoveQueue {
     /** Toast with the full destination path and the counts, then the callback on the main thread. */
     private static void reportPaste(Context context, PasteJob paste) {
         PasteResult result = paste.result;
-        if (result.refused != null || (result.moveDetails != null
+        boolean nothingDone = result.moved + result.copied == 0 && result.failed > 0;
+        if (result.refused != null || nothingDone || (result.moveDetails != null
                 && result.moveDetails.reasons.contains(VerifiedCopy.Reason.CANCELLED))) {
             forgetGate(paste);
         }
+        if (result.refused == null && result.destination != null) SmbRoots.contentChanged(result.destination.server());
         if (context != null && result.refused == null && result.undoToken != null) {
             offerUndo(context, result);
         } else if (context != null) {
             toast(context, result.refused == PasteRules.Reason.NO_SPACE && result.missingBytes > 0
                     ? PasteRules.noSpaceMessage(context, result.missingBytes)
+                    : result.refused == PasteRules.Reason.UNREACHABLE
+                    ? PasteRules.unreachableMessage(context, result.detail)
                     : result.refused != null
                     ? PasteRules.message(context, result.refused, paste.state == null ? 0 : paste.state.items.size(),
-                            result.destination == null ? "" : result.destination.getName())
+                            result.destination == null ? "" : result.destination.name(japanese(context)))
                     : pasteMessage(context, result));
         }
         if (paste.callback == null) return;
@@ -735,7 +769,7 @@ public final class MoveQueue {
 
     private static String pasteMessage(Context context, PasteResult r, boolean folderName) {
         boolean ja = "ja".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage());
-        String path = folderName ? r.destination.getName() : r.destination.getAbsolutePath();
+        String path = folderName ? r.destination.name(ja) : r.destination.fullName();
         StringBuilder sb = new StringBuilder();
         int completed = r.moved + r.copied;
         if (completed == 0 && r.failed > 0) {
@@ -789,7 +823,9 @@ public final class MoveQueue {
                     : "The folder has too many items or is nested too deeply to move").append('\n');
         }
         if (result.reasons.contains(VerifiedCopy.Reason.NAME_INVALID)) {
-            text.append(ja
+            text.append(result.server ? (ja
+                    ? "サーバーに保存できない文字（\" * : < > ? \\ |）や末尾の点・空白を含む名前は送れません"
+                    : "Names with characters the server cannot store (\" * : < > ? \\ |) or a trailing dot/space cannot be sent") : ja
                     ? "SD カードで使えない文字（\" * : < > ? \\ |）や末尾の点・空白を含む名前は移動できません"
                     : "Names with characters the SD card cannot store (\" * : < > ? \\ |) or a trailing dot/space cannot be moved").append('\n');
         }
@@ -797,8 +833,12 @@ public final class MoveQueue {
             text.append(ja ? "移動先の空き容量が足りません" : "Not enough free space at the destination").append('\n');
         }
         if (result.hashStopped) {
-            text.append(ja ? "書き込みの検証に失敗したため残りを止めました（SD カードを確かめてください）"
+            text.append(result.server ? (ja ? "書き込みの検証に失敗したため残りを止めました（サーバーと接続を確かめてください）"
+                    : "Stopped: written data failed verification (check the server and the connection)") : ja ? "書き込みの検証に失敗したため残りを止めました（SD カードを確かめてください）"
                     : "Stopped: written data failed verification (check the SD card)").append('\n');
+        }
+        if (result.serverError != null) {
+            text.append(ja ? "サーバーのエラー: " : "Server error: ").append(result.serverError).append('\n');
         }
         if (result.sourceKept) {
             text.append(ja ? "元のファイル・フォルダは残しました" : "The original was kept").append('\n');
@@ -835,6 +875,10 @@ public final class MoveQueue {
             if (failed > 0) sb.append(" (").append(failed).append(" failed)");
         }
         return sb.toString();
+    }
+
+    private static boolean japanese(Context context) {
+        return "ja".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage());
     }
 
     private static void toast(Context app, String text) {

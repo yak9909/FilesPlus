@@ -16,6 +16,7 @@ import android.widget.TextView;
 
 import app.filesplus.extension.DiagLog;
 import app.filesplus.extension.ModKit;
+import app.filesplus.extension.browse.Location;
 import app.filesplus.extension.settings.SettingsHooks;
 import app.filesplus.extension.settings.SettingsPages;
 import app.filesplus.extension.trash.TrashHooks;
@@ -118,6 +119,12 @@ public final class SmbRoots {
     }
 
     /** Implemented by the native All storage catalogue observer. */
+    /** The folder screen of the storage browser. */
+    public interface ListReload {
+        /** Loads the open folder again, sorted as it is now. Main thread, while its view exists. */
+        void modKitReloadList();
+    }
+
     public interface RootRefresh {
         void modKitRefreshSmbRoots(List<?> original);
     }
@@ -139,6 +146,9 @@ public final class SmbRoots {
         final SmbConnection opened;
         final long revision;
         boolean dirty;
+        /** The paste engine changed files there: list the open folder again. */
+        boolean stale;
+        WeakReference<ListReload> list = new WeakReference<>(null);
 
         Browser(String id, SmbConnection opened, long revision) {
             this.id = id;
@@ -195,6 +205,18 @@ public final class SmbRoots {
         } catch (Throwable t) { hookError(t); }
     }
 
+    /** Files were added or removed on the server: its open browsers list their folder again (DESIGN 10.14). */
+    public static void contentChanged(Location place) {
+        if (place == null) return;
+        SmbVfs.forgetListings(place.connectionId);
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                for (Browser browser : BROWSERS.values()) if (browser.id.equals(place.connectionId)) browser.stale = true;
+                for (Activity host : new ArrayList<>(RESUMED)) refresh(host);
+            } catch (Throwable t) { hookError(t); }
+        });
+    }
+
     private static void refresh(Activity host) {
         try {
             if (host == null || !RESUMED.contains(host) || host.isFinishing() || host.isDestroyed()) return;
@@ -209,7 +231,13 @@ public final class SmbRoots {
             }
             SettingsPages.refreshSmbList(host);
             Browser browser = BROWSERS.get(host);
-            if (browser == null || !browser.dirty) return;
+            if (browser == null || (!browser.dirty && !browser.stale)) return;
+            if (!browser.dirty) {
+                browser.stale = false;
+                ListReload list = browser.list.get();
+                if (list != null) list.modKitReloadList();
+                return;
+            }
             browser.dirty = false;
             SmbConnection connection = SmbConnectionStore.get(browser.id);
             if (connection == null || reopen(host, connection)) host.finish();
@@ -274,6 +302,14 @@ public final class SmbRoots {
             if (label == null) return;
             View title = view.findViewById(id(view.getContext(), "id", "title"));
             if (title instanceof TextView) ((TextView) title).setText(label);
+        } catch (Throwable t) { hookError(t); }
+    }
+
+    /** The view of a folder was created: also when the user goes back to it. */
+    public static void listShown(Activity host, ListReload list) {
+        try {
+            Browser browser = BROWSERS.get(host);
+            if (browser != null) browser.list = new WeakReference<>(list);
         } catch (Throwable t) { hookError(t); }
     }
 

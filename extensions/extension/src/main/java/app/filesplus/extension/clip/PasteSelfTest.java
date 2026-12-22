@@ -223,8 +223,14 @@ public final class PasteSelfTest {
             PasteRules.useServiceForTest(false);
         }
         // SMB
-        r.rule("SMB: an SMB target",
-                PasteRules.check(state(item(fileA)), PasteTarget.ofLocation(Location.smb("c1", "share", "a"))), PasteRules.Reason.SMB);
+        PasteTarget server = PasteTarget.ofServer(Location.smb("c1", "share", "a"), roots);
+        r.rule("OK: a folder on a server", PasteRules.check(state(item(fileA)), server), null);
+        r.rule("SHARE_LIST: the shares of a server", PasteRules.check(state(item(fileA)), PasteTarget.ofServer(null, roots)),
+                PasteRules.Reason.SHARE_LIST);
+        r.rule("SMB: from a server to a server", PasteRules.check(state(new ClipItem("smb://c1/share/a.txt", 0, "a.txt", 1,
+                false)), server), PasteRules.Reason.SMB);
+        r.rule("PROTECTED: Android to a server", PasteRules.check(state(item(new File(a, "Android/data/x"), 1, false)), server),
+                PasteRules.Reason.PROTECTED);
         r.rule("SMB: an SMB item", PasteRules.check(state(new ClipItem("smb://c1/share/a.txt", 0, "a.txt", 1, false)),
                 folder(dst, roots)), PasteRules.Reason.SMB);
         // ALL_TAB_DISABLED and the other "All" tab settings

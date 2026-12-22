@@ -57,5 +57,8 @@ public final class RoutedFs implements Fs {
     @Override public void appendJournal(String path, byte[] record) throws IOException { of(path).appendJournal(path, record); }
     @Override public void syncDirectory(String folder) throws IOException { of(folder).syncDirectory(folder); }
     @Override public void unlink(String path) throws IOException { of(path).unlink(path); }
+    @Override public boolean unlinkUnchanged(String path, Stat expected) throws IOException {
+        return of(path).unlinkUnchanged(path, expected);
+    }
     @Override public void setMtime(String path, FileTime mtime) throws IOException { of(path).setMtime(path, mtime); }
 }

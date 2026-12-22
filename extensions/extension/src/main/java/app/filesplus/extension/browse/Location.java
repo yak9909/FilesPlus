@@ -47,9 +47,8 @@ public final class Location {
     /** Parses the string form; null for anything else (so unreadable history lines are dropped). */
     public static Location parse(String text) {
         if (text == null) return null;
-        String s = text.trim();
-        if (s.startsWith(SMB_PREFIX)) {
-            String rest = s.substring(SMB_PREFIX.length());
+        if (text.startsWith(SMB_PREFIX)) {
+            String rest = text.substring(SMB_PREFIX.length());
             int first = rest.indexOf('/');
             if (first <= 0) return null;
             String id = rest.substring(0, first);
@@ -59,7 +58,7 @@ public final class Location {
             String path = second < 0 ? "" : afterId.substring(second + 1);
             return smb(id, share, path);
         }
-        return local(s);
+        return local(text);
     }
 
     public boolean isLocal() {
@@ -162,7 +161,7 @@ public final class Location {
     /** Relative to the share root; null for "." or ".." segments, empty segments inside, or line breaks. */
     private static String cleanSmbPath(String raw) {
         if (raw == null) return "";
-        String p = raw.trim();
+        String p = raw; // A name on a server may start or end with a space.
         while (p.startsWith("/")) p = p.substring(1);
         while (p.endsWith("/")) p = p.substring(0, p.length() - 1);
         if (p.isEmpty()) return "";

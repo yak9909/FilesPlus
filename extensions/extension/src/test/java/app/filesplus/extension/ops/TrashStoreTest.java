@@ -97,7 +97,7 @@ public final class TrashStoreTest {
                 @Override public void close() { node.bytes = out.toByteArray(); }
             };
         }
-        @Override public String child(String folder, String name) { return folder + "/" + name; }
+        @Override public String child(String folder, String name) { return name.isEmpty() ? folder : folder + "/" + name; }
         @Override public List<String> list(String folder) { return list(folder, Integer.MAX_VALUE); }
         @Override public List<String> list(String folder, int limit) {
             Node n = nodes.get(folder);

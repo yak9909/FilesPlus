@@ -2,7 +2,9 @@ package app.filesplus.extension.ops;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** JVM self-test for {@link PasteUndo} (DESIGN 5.14). Compile with TrashStoreTest (it supplies MemFs). */
 public final class PasteUndoTest {
@@ -22,6 +24,11 @@ public final class PasteUndoTest {
         originalNameRestoredWhenFree();
         originalNameKeptWhenTaken();
         newerPasteWins();
+        serverCopyRemoved();
+        serverCopyChangedStays();
+        serverCopyReplacedStays();
+        serverUnreachable();
+        serverCopySourceMustStay();
         System.out.println(checks + " checks");
         if (failures.isEmpty()) System.out.println("ALL PASS");
         else {
@@ -183,6 +190,102 @@ public final class PasteUndoTest {
         PasteUndo.remember(PasteUndo.capture(fs, "new", "/vol/dst", one), newer);
         check(PasteUndo.current("new"), "generation: newest kept");
         PasteUndo.forgetAll();
+    }
+
+    private static final String TO = "smb://c/share/to";
+
+    /** A folder F (sub/deep.txt, a.txt) and a file g.txt on the device, both copied to the server. */
+    private static TrashStoreTest.MemFs server() {
+        TrashStoreTest.MemFs fs = fs();
+        fs.dirs("/vol/src/F/sub");
+        fs.file("/vol/src/F/a.txt", "aa");
+        fs.file("/vol/src/F/sub/deep.txt", "deep");
+        fs.file("/vol/src/g.txt", "g");
+        for (String folder : new String[]{TO, TO + "/F", TO + "/F/sub"}) fs.dir(folder);
+        fs.file(TO + "/F/a.txt", "aa");
+        fs.file(TO + "/F/sub/deep.txt", "deep");
+        fs.file(TO + "/g.txt", "g");
+        fs.file(TO + "/other.txt", "someone else's");
+        return fs;
+    }
+
+    private static PasteUndo.Record sent(TrashStoreTest.MemFs fs, PasteUndo.Kind kind) throws Exception {
+        Map<String, Fs.Stat> folder = JournalTree.snapshot(fs, "/vol/src/F", 100, true, fs.lstat("/vol/src/F"));
+        Map<String, Fs.Stat> file = new LinkedHashMap<>();
+        file.put("", fs.lstat("/vol/src/g.txt"));
+        return PasteUndo.capture(fs, "s", TO, Arrays.asList(
+                new PasteUndo.Candidate(kind, true, "/vol/src/F", TO + "/F", "/vol", "s-0", folder),
+                new PasteUndo.Candidate(kind, true, "/vol/src/g.txt", TO + "/g.txt", "/vol", "s-1", file)));
+    }
+
+    private static void serverCopyRemoved() throws Exception {
+        TrashStoreTest.MemFs fs = server();
+        PasteUndo.Record record = sent(fs, PasteUndo.Kind.COPY_MOVE);
+        PasteUndo.Plan plan = PasteUndo.plan(fs, record);
+        check(plan.ready.size() == 2 && plan.changed == 0 && plan.ready.get(0).remote(), "server: both ready");
+        for (PasteUndo.Entry entry : plan.ready) check(PasteUndo.removeCopies(fs, entry, (m, e) -> {}), "server: removed");
+        check(!fs.has(TO + "/F") && !fs.has(TO + "/F/sub/deep.txt") && !fs.has(TO + "/g.txt"), "server: copies gone");
+        check(fs.has(TO + "/other.txt") && fs.has("/vol/src/F/a.txt"), "server: nothing else touched");
+        check(PasteUndo.removeCopies(fs, plan.ready.get(1), (m, e) -> {}), "server: already gone counts as removed");
+    }
+
+    private static void serverCopyChangedStays() throws Exception {
+        TrashStoreTest.MemFs fs = server();
+        PasteUndo.Record record = sent(fs, PasteUndo.Kind.COPY_MOVE);
+        fs.resize(TO + "/F/sub/deep.txt", 9);
+        fs.file(TO + "/F/new.txt", "added later");
+        PasteUndo.Plan plan = PasteUndo.plan(fs, record);
+        check(plan.ready.size() == 2, "server changed: the source can still come back");
+        check(!PasteUndo.removeCopies(fs, plan.ready.get(0), (m, e) -> {}), "server changed: not all removed");
+        check(fs.has(TO + "/F/sub/deep.txt") && fs.has(TO + "/F/new.txt") && !fs.has(TO + "/F/a.txt"),
+                "server changed: only the untouched file goes");
+    }
+
+    private static void serverCopyReplacedStays() throws Exception {
+        TrashStoreTest.MemFs fs = server();
+        PasteUndo.Record record = sent(fs, PasteUndo.Kind.COPY);
+        fs.nodes.remove(TO + "/g.txt");
+        fs.file(TO + "/g.txt", "g"); // the same size, another file
+        fs.nodes.remove(TO + "/F");
+        fs.dir(TO + "/F"); // another folder of that name
+        check(!PasteUndo.removeCopies(fs, record.entries.get(1), (m, e) -> {}) && fs.has(TO + "/g.txt"),
+                "server replaced: file stays");
+        check(!PasteUndo.removeCopies(fs, record.entries.get(0), (m, e) -> {}) && fs.has(TO + "/F/a.txt"),
+                "server replaced: folder stays");
+    }
+
+    /** What could not be recorded is never deleted, but a cut can still bring its source back. */
+    private static void serverUnreachable() throws Exception {
+        TrashStoreTest.MemFs fs = server();
+        Fs down = new HookFs(fs) {
+            @Override public Stat lstat(String path) throws java.io.IOException {
+                if (RoutedFs.isRemote(path)) throw new java.io.IOException("down");
+                return super.lstat(path);
+            }
+        };
+        Map<String, Fs.Stat> file = new LinkedHashMap<>();
+        file.put("", fs.lstat("/vol/src/g.txt"));
+        PasteUndo.Record cut = PasteUndo.capture(down, "s", TO, Arrays.asList(new PasteUndo.Candidate(
+                PasteUndo.Kind.COPY_MOVE, true, "/vol/src/g.txt", TO + "/g.txt", "/vol", "s-0", file)));
+        check(cut != null && cut.entries.size() == 1, "server down: cut kept");
+        check(!PasteUndo.removeCopies(fs, cut.entries.get(0), (m, e) -> {}) && fs.has(TO + "/g.txt"),
+                "server down: unrecorded copy stays");
+        check(PasteUndo.capture(down, "s", TO, Arrays.asList(new PasteUndo.Candidate(PasteUndo.Kind.COPY, true,
+                "/vol/src/g.txt", TO + "/g.txt", "/vol", "s-0", file))) == null, "server down: copy has no undo");
+        int[] logged = {0};
+        check(!PasteUndo.removeCopies(down, sent(fs, PasteUndo.Kind.COPY).entries.get(1), (m, e) -> logged[0]++)
+                && logged[0] > 0, "server down: removal reports failure");
+    }
+
+    private static void serverCopySourceMustStay() throws Exception {
+        TrashStoreTest.MemFs fs = server();
+        PasteUndo.Record record = sent(fs, PasteUndo.Kind.COPY);
+        check(PasteUndo.sourceKept(fs, record.entries.get(0)) && PasteUndo.sourceKept(fs, record.entries.get(1)),
+                "copy source: unchanged");
+        fs.nodes.remove("/vol/src/g.txt");
+        fs.resize("/vol/src/F/a.txt", 5);
+        check(!PasteUndo.sourceKept(fs, record.entries.get(0)) && !PasteUndo.sourceKept(fs, record.entries.get(1)),
+                "copy source: changed or gone");
     }
 
     private static void originalNameKeptWhenTaken() throws Exception {

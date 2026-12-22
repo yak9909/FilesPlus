@@ -14,6 +14,10 @@ public final class Recovery {
         void checkPaths(Journal.Item item) throws IOException;
         void scan(Journal.Item item);
         void log(String message, Throwable error);
+        /** Jobs left alone in this run, without a record. */
+        default boolean skip(Journal.Job job) { return false; }
+        /** Why the volume can never be reached again (its saved connection was deleted), or null. */
+        default String gone(String volume) { return null; }
     }
 
     private final Fs fs;
@@ -29,12 +33,22 @@ public final class Recovery {
     public List<Journal.Job> run(boolean manual) throws IOException {
         List<Journal.Job> jobs = journal.read();
         for (Journal.Job job : jobs) {
-            if (manual && journal.active(job)) continue;
+            if (journal.active(job) || access.skip(job)) continue;
             for (Journal.Item item : job.items) {
                 if (item.phase.terminal() || (!manual && item.attempts >= 3)) continue;
                 try {
                     if (item.refused != null) {
                         fail(item, item.refused);
+                        continue;
+                    }
+                    String gone = access.gone(job.volume);
+                    if (gone != null && access.mounted(item.sourceVolume)) {
+                        // Nothing on the server can be checked any more: end it, leaving the device as it is.
+                        if (item.pathKind == Journal.PathKind.COPY_MOVE) {
+                            JournalTrash.clearReservation(fs, item);
+                            JournalTrash.clearTemporaryManifest(fs, item);
+                        }
+                        fail(item, gone);
                         continue;
                     }
                     if (!access.mounted(job.volume) || !access.mounted(item.sourceVolume)) {

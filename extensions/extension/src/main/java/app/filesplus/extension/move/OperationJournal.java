@@ -17,10 +17,13 @@ import app.filesplus.extension.ops.Journal;
 import app.filesplus.extension.ops.JournalPaste;
 import app.filesplus.extension.ops.LocalFs;
 import app.filesplus.extension.ops.Recovery;
+import app.filesplus.extension.ops.RoutedFs;
 import app.filesplus.extension.ops.VerifiedCopy;
+import app.filesplus.extension.smb.SmbPlaces;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.NoSuchFileException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -28,17 +31,21 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** Android storage, MediaStore, and diagnostics for the operation journal. */
 public final class OperationJournal {
     private static final String AREA = "journal";
-    private static final LocalFs FS = new LocalFs();
+    /** The device, and the saved SMB connections by their {@code smb://} paths. */
+    public static final Fs FS = new RoutedFs(new LocalFs(), SmbPlaces::fs);
     private static final String OWNER = UUID.randomUUID().toString();
     private static final String PREFS = "filesplus_journal";
     private static final String KEY_TOASTED = "toastedAt";
     private static Journal journal;
     private static List<String> legacy = new ArrayList<>();
     private static int legacyUnreported;
+    /** Shares with unfinished items that recovery may still try. File executor only. */
+    private static final Set<String> unfinishedShares = new HashSet<>();
 
     private OperationJournal() {}
 
@@ -55,13 +62,33 @@ public final class OperationJournal {
 
     public static Journal.Job begin(Context context, File destination, List<String> sources, boolean copy,
                                     int treeLimit) throws IOException {
-        File folder = destination.getAbsoluteFile();
-        requireCanonical(folder);
+        return begin(context, Destination.of(destination), sources, copy, treeLimit);
+    }
+
+    /** Same for any destination. For a server this connects, and fails when the folder cannot be opened. */
+    public static Journal.Job begin(Context context, Destination destination, List<String> sources, boolean copy,
+                                    int treeLimit) throws IOException {
         List<File> roots = LocalFolders.roots(context);
-        File volume = volumeOf(roots, folder);
-        if (volume == null) throw new IOException("Unknown destination volume: " + folder);
-        Fs.Stat parent = FS.lstat(folder.getPath());
-        boolean removable = removable(context, volume);
+        String folder;
+        File volume = null;
+        String volumePath;
+        boolean removable = true;
+        if (destination.remote()) {
+            folder = destination.path;
+            volumePath = SmbPlaces.root(folder);
+        } else {
+            File local = destination.folder().getAbsoluteFile();
+            requireCanonical(local);
+            volume = volumeOf(roots, local);
+            if (volume == null) throw new IOException("Unknown destination volume: " + local);
+            folder = local.getPath();
+            volumePath = volume.getPath();
+            removable = removable(context, volume);
+        }
+        Fs.Stat parent = FS.lstat(folder);
+        if (destination.remote() && (parent == null || parent.type != Fs.Type.DIRECTORY)) {
+            throw new NoSuchFileException(folder);
+        }
         List<Journal.Source> items = new ArrayList<>();
         for (String path : sources) {
             File file = new File(path).getAbsoluteFile();
@@ -90,8 +117,7 @@ public final class OperationJournal {
                 items.add(new Journal.Source(path, root, sourceRemovable, kind, stat, reason));
             }
         }
-        return journal(context).begin(copy ? "COPY" : "CUT", folder.getPath(), volume.getPath(),
-                removable, parent, items);
+        return journal(context).begin(copy ? "COPY" : "CUT", folder, volumePath, removable, parent, items);
     }
 
     /**
@@ -134,6 +160,7 @@ public final class OperationJournal {
 
     private static boolean mounted(String path) {
         if (path == null) return false;
+        if (RoutedFs.isRemote(path)) return SmbPlaces.reachable(path);
         try {
             String state = Environment.getExternalStorageState(new File(path));
             return Environment.MEDIA_MOUNTED.equals(state) || Environment.MEDIA_MOUNTED_READ_ONLY.equals(state);
@@ -154,29 +181,83 @@ public final class OperationJournal {
             Clipboard.Legacy migrated = Clipboard.migrateInterrupted(app);
             legacy = migrated.remaining;
             legacyUnreported = migrated.unreported;
-            recover(app, false);
+            recover(app, false, job -> RoutedFs.isRemote(job.volume), new HashSet<>());
+            if (!unfinishedShares.isEmpty()) checkServers(app, new ArrayList<>(unfinishedShares));
         } catch (Throwable t) {
             DiagLog.e(AREA, "Startup recovery failed", t);
         }
     }
 
-    private static List<Journal.Job> recover(Context app, boolean manual) throws IOException {
+    /** Asks the servers of unfinished items off the file executor, so no paste waits for one that is switched off. */
+    private static void checkServers(Context app, List<String> shares) {
+        Thread thread = new Thread(() -> {
+            Set<String> offline = new HashSet<>();
+            for (String share : shares) if (!SmbPlaces.deleted(share) && !SmbPlaces.reachable(share)) offline.add(share);
+            TabMove.fileExecutor().execute(() -> {
+                try {
+                    recover(app, false, job -> !RoutedFs.isRemote(job.volume), offline);
+                } catch (Throwable t) {
+                    DiagLog.e(AREA, "Server recovery failed", t);
+                }
+            });
+        }, "filesplus-smb-recovery");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /** Before another paste to a share: finish what an interrupted one left there. File executor only. */
+    static void settle(Context app, String destination) {
+        try {
+            String share = SmbPlaces.root(destination);
+            if (unfinishedShares.contains(share)) recover(app, false, job -> !share.equals(job.volume), new HashSet<>());
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "Cannot recover before the paste", t);
+        }
+    }
+
+    /** A paste ended; items that recovery has to finish on a server are remembered. File executor only. */
+    public static void ended(Journal.Job job) {
+        if (RoutedFs.isRemote(job.volume) && !job.finished()) unfinishedShares.add(job.volume);
+    }
+
+    /** @param offline shares known not to answer; a share is asked at most once per run. */
+    private static List<Journal.Job> recover(Context app, boolean manual, Predicate<Journal.Job> skip,
+                                             Set<String> offline) throws IOException {
         Journal log = journal(app);
         List<Journal.Job> jobs = new Recovery(FS, log, new Recovery.Access() {
-            @Override public boolean mounted(String volume) { return OperationJournal.mounted(volume); }
+            @Override public boolean skip(Journal.Job job) { return skip.test(job); }
+            @Override public String gone(String volume) {
+                return RoutedFs.isRemote(volume) && SmbPlaces.deleted(volume) ? "CONNECTION_DELETED" : null;
+            }
+            @Override public boolean mounted(String volume) {
+                if (offline.contains(volume)) return false;
+                boolean mounted = OperationJournal.mounted(volume);
+                if (!mounted && RoutedFs.isRemote(volume)) offline.add(volume);
+                return mounted;
+            }
             @Override public void checkPaths(Journal.Item item) throws IOException {
-                File destination = new File(item.job.destination);
                 File source = new File(item.source);
-                if (!destination.toPath().startsWith(new File(item.job.volume).toPath())
-                        || !source.toPath().startsWith(new File(item.sourceVolume).toPath())) {
-                    throw new IOException("Operation path outside its recorded volume");
+                boolean inside = source.toPath().startsWith(new File(item.sourceVolume).toPath());
+                if (RoutedFs.isRemote(item.job.destination)) {
+                    inside &= SmbPlaces.root(item.job.destination).equals(item.job.volume);
+                } else {
+                    File destination = new File(item.job.destination);
+                    inside &= destination.toPath().startsWith(new File(item.job.volume).toPath());
+                    requireCanonical(destination);
                 }
-                requireCanonical(destination);
+                if (!inside) throw new IOException("Operation path outside its recorded volume");
                 requireCanonical(source.getParentFile());
             }
             @Override public void scan(Journal.Item item) { TabMove.scanRecovered(app, item); }
             @Override public void log(String message, Throwable error) { DiagLog.e(AREA, message, error); }
         }).run(manual);
+        unfinishedShares.clear();
+        for (Journal.Job job : jobs) {
+            if (!RoutedFs.isRemote(job.volume)) continue;
+            for (Journal.Item item : job.items) {
+                if (!item.phase.terminal() && item.attempts < 3) unfinishedShares.add(job.volume);
+            }
+        }
         // Toast only recovery results written since the last toast. Already reported items stay listed in
         // Diagnostics; a later attempt writes a newer record and so counts again.
         android.content.SharedPreferences prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -237,7 +318,7 @@ public final class OperationJournal {
         TabMove.fileExecutor().execute(() -> {
             Info info;
             try {
-                List<Journal.Job> jobs = retry ? recover(app, true) : journal(app).read();
+                List<Journal.Job> jobs = retry ? retryAll(app) : journal(app).read();
                 info = report(jobs, japanese);
             } catch (Throwable t) {
                 DiagLog.e(AREA, "Cannot read operation diagnostics", t);
@@ -250,6 +331,13 @@ public final class OperationJournal {
                 DiagLog.e(AREA, "Cannot show operation diagnostics", t);
             }
         });
+    }
+
+    private static List<Journal.Job> retryAll(Context app) throws IOException {
+        for (Journal.Job job : journal(app).read()) {
+            if (RoutedFs.isRemote(job.volume) && !job.finished()) SmbPlaces.retry(job.volume);
+        }
+        return recover(app, true, job -> false, new HashSet<>());
     }
 
     private static Info report(List<Journal.Job> jobs, boolean ja) {
@@ -276,7 +364,7 @@ public final class OperationJournal {
                 }
                 if (outcome == null) continue;
                 details.append(outcomeLabel(outcome, ja)).append("  ").append(item.source).append(" → ")
-                        .append(item.target() == null ? job.destination : item.target());
+                        .append(SmbPlaces.readable(item.target() == null ? job.destination : item.target()));
                 if (item.reason != null) details.append("  ").append(item.reason);
                 details.append('\n');
             }
@@ -286,9 +374,9 @@ public final class OperationJournal {
         attention += legacy.size();
         String empty = ja ? "記録なし" : "No records";
         String summary = details.length() == 0 ? empty : ja
-                ? "取り消し " + rolled + "・完了 " + complete + "・保留（ボリュームなし） " + pending
+                ? "取り消し " + rolled + "・完了 " + complete + "・保留（未接続） " + pending
                         + "・要確認 " + attention + "・未完了 " + running
-                : "Rolled back " + rolled + " · Completed " + complete + " · Pending (volume missing) "
+                : "Rolled back " + rolled + " · Completed " + complete + " · Pending (not connected) "
                         + pending + " · Needs attention " + attention + " · Unfinished " + running;
         return new Info(log.length() == 0 ? empty : log.toString(),
                 details.length() == 0 ? empty : summary + "\n\n" + details, summary);
@@ -298,7 +386,7 @@ public final class OperationJournal {
         switch (outcome) {
             case "ROLLED_BACK": return ja ? "取り消し" : "Rolled back";
             case "COMPLETED": return ja ? "完了" : "Completed";
-            case "PENDING_VOLUME": return ja ? "保留（ボリュームなし）" : "Pending (volume missing)";
+            case "PENDING_VOLUME": return ja ? "保留（未接続）" : "Pending (not connected)";
             case "NEEDS_ATTENTION": case "FAILED": return ja ? "要確認" : "Needs attention";
             case "RETRY": return ja ? "回復待ち" : "Waiting to retry";
             default: return ja ? "未完了" : "Unfinished";
@@ -323,7 +411,7 @@ public final class OperationJournal {
             if (item.phase == Journal.Phase.DONE && item.pathKind != Journal.PathKind.RENAME) bytes += item.bytes();
         }
         log.append(String.join(", ", kinds)).append('\n').append(String.join(", ", sources))
-                .append(" → ").append(job.destination).append('\n').append(String.join(", ", states));
+                .append(" → ").append(SmbPlaces.readable(job.destination)).append('\n').append(String.join(", ", states));
         long elapsed = Math.max(0, (job.ended == 0 ? System.currentTimeMillis() : job.ended) - job.started);
         log.append(String.format(Locale.ROOT, "  %d ms  %.2f MB/s", elapsed, elapsed == 0 ? 0 : bytes / (1000.0 * elapsed)));
         for (Journal.Item item : job.items) {

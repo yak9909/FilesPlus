@@ -23,9 +23,10 @@ public final class DestinationListTest {
         eq("cap drops the oldest", pushed.contains("/f20"), false);
         eq("push leaves the input alone", full.size(), 20);
         eq("push ignores null", DestinationList.push(list("/a"), null), list("/a"));
-        eq("push ignores a relative path", DestinationList.push(list("/a"), "smb://h/s"), list("/a"));
+        eq("push ignores a relative path", DestinationList.push(list("/a"), "h/s"), list("/a"));
+        eq("push takes a server folder", DestinationList.push(list("/a", "smb://c/s/x"), "smb://c/S/x"), list("smb://c/S/x", "/a"));
 
-        eq("decode skips blanks and non-local lines", DestinationList.decode("/a\n\nsmb://x/y\n/b\n"), list("/a", "/b"));
+        eq("decode skips blanks and other lines", DestinationList.decode("/a\n\nsmb://x/y\nftp://x\n/b\n"), list("/a", "smb://x/y", "/b"));
         eq("decode null", DestinationList.decode(null), list());
         eq("decode drops duplicates", DestinationList.decode("/a\n/A\n/b"), list("/a", "/b"));
         List<String> round = list("/x", "/y/z");

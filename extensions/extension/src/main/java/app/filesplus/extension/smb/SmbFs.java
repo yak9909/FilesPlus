@@ -167,12 +167,16 @@ public final class SmbFs implements Fs {
                     SMB2CreateDisposition.FILE_OPEN)) {
                 return stat(entry);
             } catch (SMBApiException e) {
-                NtStatus status = e.getStatus();
-                if (status == NtStatus.STATUS_OBJECT_NAME_NOT_FOUND || status == NtStatus.STATUS_OBJECT_PATH_NOT_FOUND
-                        || status == NtStatus.STATUS_NO_SUCH_FILE) return null;
+                if (missing(e)) return null;
                 throw e;
             }
         });
+    }
+
+    private static boolean missing(SMBApiException e) {
+        NtStatus status = e.getStatus();
+        return status == NtStatus.STATUS_OBJECT_NAME_NOT_FOUND || status == NtStatus.STATUS_OBJECT_PATH_NOT_FOUND
+                || status == NtStatus.STATUS_NO_SUCH_FILE;
     }
 
     /** No handle is kept: Windows refuses to rename a folder while something inside or itself is open. */
@@ -209,6 +213,22 @@ public final class SmbFs implements Fs {
                 entry.deleteOnClose();
             }
             return null;
+        });
+    }
+
+    /** Compares and deletes through one handle, so a file changed in between is never the one that goes. */
+    @Override public boolean unlinkUnchanged(String path, Stat expected) throws IOException {
+        String name = inside(path);
+        return write(path, share -> {
+            try (DiskEntry entry = open(share, name, EnumSet.of(AccessMask.DELETE, AccessMask.FILE_READ_ATTRIBUTES),
+                    SMB2CreateDisposition.FILE_OPEN, SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)) {
+                if (!expected.unchanged(stat(entry))) return false;
+                entry.deleteOnClose();
+            } catch (SMBApiException e) {
+                if (missing(e)) return true;
+                throw e;
+            }
+            return true;
         });
     }
 

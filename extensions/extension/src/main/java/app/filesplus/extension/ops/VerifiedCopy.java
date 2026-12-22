@@ -302,6 +302,11 @@ public final class VerifiedCopy {
     /** A candidate is checked before copying, including any conflict suffix that would extend its UTF-8 length. */
     static void checkAvailableName(Fs fs, String folder, String name, boolean directory, boolean removable)
             throws IOException {
+        // Listing a server folder for every item is slow. Any suffix fits a short name, so nothing depends on it.
+        if (fs.exclusiveRename(folder) && name.getBytes(StandardCharsets.UTF_8).length <= 240) {
+            checkName(name, removable);
+            return;
+        }
         Set<String> existing = names(fs, folder);
         for (int n = 0; n < MAX_NAME_ATTEMPTS; n++) {
             String candidate = candidate(name, directory, n);
@@ -362,10 +367,12 @@ public final class VerifiedCopy {
     static String publishExclusive(Fs fs, String folder, String name, boolean directory, boolean removable,
                                    String part, Fs.Stat staged, Cancellation cancellation, Observer observer)
             throws IOException {
-        Set<String> existing = names(fs, folder);
+        // The server refuses a taken name, so the folder is listed only after the first clash.
+        Set<String> existing = Collections.emptySet();
         for (int n = 0; n < MAX_NAME_ATTEMPTS; n++) {
             String candidate = candidate(name, directory, n);
             checkName(candidate, removable);
+            if (n == 1) existing = names(fs, folder);
             if (existing.contains(candidate)) continue;
             checkCancelled(cancellation);
             String target = fs.child(folder, candidate);

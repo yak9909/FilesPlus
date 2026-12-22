@@ -90,6 +90,15 @@ public interface Fs {
     void syncDirectory(String folder) throws IOException;
     /** Removes a non-directory entry itself, without following links. */
     void unlink(String path) throws IOException;
+
+    /** Removes the entry only while it is still {@code expected}. True when nothing of that name is left. */
+    default boolean unlinkUnchanged(String path, Stat expected) throws IOException {
+        Stat now = lstat(path);
+        if (now == null) return true;
+        if (!expected.unchanged(now)) return false;
+        unlink(path);
+        return true;
+    }
     void setMtime(String path, FileTime mtime) throws IOException;
 
     final class CrossDevice extends IOException {

@@ -47,6 +47,8 @@ public final class SmbVfs {
     private final SmbConnection connection;
     private final String passwordOverride;
     private final Map<String, Cached> cache = new HashMap<>();
+    /** How often the cache was dropped. Guarded by {@link #cache}. */
+    private long changes;
 
     private interface Op<T> {
         T run(Share share) throws IOException;
@@ -103,9 +105,20 @@ public final class SmbVfs {
         SmbSessionPool.close(id);
     }
 
+    /** The paste engine changed something on the server: list again next time. Keeps the session. */
+    static void forgetListings(String id) {
+        SmbVfs vfs;
+        synchronized (SHARED) {
+            vfs = SHARED.get(id);
+        }
+        if (vfs != null) vfs.dropCache();
+    }
+
     public List<SmbEntry> list(String path) throws IOException {
         String dir = SmbPath.normalize(path);
+        long started;
         synchronized (cache) {
+            started = changes;
             Cached hit = cache.get(dir);
             if (hit != null && System.currentTimeMillis() - hit.time < CACHE_MS) return hit.entries;
         }
@@ -127,7 +140,8 @@ public final class SmbVfs {
             });
         }
         synchronized (cache) {
-            cache.put(dir, new Cached(System.currentTimeMillis(), entries));
+            // A change during the listing may be missing from it.
+            if (started == changes) cache.put(dir, new Cached(System.currentTimeMillis(), entries));
         }
         return entries;
     }
@@ -325,6 +339,7 @@ public final class SmbVfs {
     private void dropCache() {
         synchronized (cache) {
             cache.clear();
+            changes++;
         }
     }
 

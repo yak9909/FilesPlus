@@ -221,6 +221,17 @@ public final class SmbFsSambaTest {
         }
     }
 
+    private static void note(String message, Throwable error) { System.out.println("  log: " + message + " <- " + error); }
+
+    private static PasteUndo.Entry undo(Fs fs, Journal.Item item) {
+        PasteUndo.Record record = PasteUndo.capture(fs, "u", item.job.destination, PasteUndo.candidates(item.job));
+        return PasteUndo.plan(fs, record).ready.get(0);
+    }
+
+    private static boolean removeCopy(Fs fs, Journal.Item item) {
+        return PasteUndo.removeCopies(fs, undo(fs, item), SmbFsSambaTest::note);
+    }
+
     private static boolean noParts(Fs fs, String folder) throws IOException {
         for (String name : fs.list(folder)) if (name.endsWith(".part")) return false;
         return true;
@@ -315,6 +326,29 @@ public final class SmbFsSambaTest {
             check("cut: folder to a taken name", treeMove.item.phase == Journal.Phase.DONE
                     && smb.lstat(to + "/F (1)/sub/deep/y") != null && !device.mem.has("/vol/from/F"));
             check("no temporary entries", noParts(smb, to));
+
+            // ---- undo ----
+            check("undo: the cut folder's copy goes completely", removeCopy(fs, treeMove.item)
+                    && smb.lstat(to + "/F (1)") == null && smb.lstat(to + "/F/x") != null);
+            PasteUndo.Entry copied = undo(fs, tree.item);
+            write(smb, to + "/F/added later", new byte[]{1});
+            smb.unlink(to + "/F/x");
+            write(smb, to + "/F/x", Arrays.copyOf(big, 2_000_000));
+            check("undo: replaced and added files stay", !PasteUndo.removeCopies(fs, copied, SmbFsSambaTest::note)
+                    && smb.lstat(to + "/F/x") != null && smb.lstat(to + "/F/added later") != null
+                    && smb.lstat(to + "/F/zero") == null && smb.lstat(to + "/F/sub") == null);
+            PasteUndo.Entry single = undo(fs, clash.item);
+            smb.setMtime(to + "/動画 (1).mp4", time);
+            check("undo: a file with another time stays", !PasteUndo.removeCopies(fs, single, SmbFsSambaTest::note)
+                    && smb.lstat(to + "/動画 (1).mp4") != null);
+            check("undo: a missing file counts as removed", smb.unlinkUnchanged(to + "/never", single.targetStat));
+            PasteUndo.Entry lost = undo(fs, move.item);
+            server.cut();
+            server.down = true;
+            check("undo: unreachable is not removed", !PasteUndo.removeCopies(fs, lost, SmbFsSambaTest::note));
+            server.down = false;
+            check("undo: back again", PasteUndo.removeCopies(fs, lost, SmbFsSambaTest::note)
+                    && smb.lstat(to + "/動画.mp4") == null);
 
             // ---- failures ----
             device.put("/vol/from/cut.bin", big);

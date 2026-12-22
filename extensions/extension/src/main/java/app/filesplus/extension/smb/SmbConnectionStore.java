@@ -43,6 +43,18 @@ public final class SmbConnectionStore {
         return null;
     }
 
+    /** True only when the list is readable and has no such connection: an unreadable list proves nothing. */
+    static synchronized boolean deleted(String id) {
+        try {
+            SharedPreferences prefs = prefs();
+            if (prefs == null) return false;
+            for (SmbConnection c : parse(prefs.getString(KEY_LIST, "[]"), true)) if (c.id.equals(id)) return false;
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /**
      * Adds or replaces a connection. passwordOrNullToKeep: null keeps the stored password, "" removes it,
      * anything else is stored encrypted. Returns false (and stores nothing) when saving fails, including

@@ -4,6 +4,7 @@ import android.content.SharedPreferences;
 
 import app.filesplus.extension.DiagLog;
 import app.filesplus.extension.ModSettings;
+import app.filesplus.extension.smb.SmbPlaces;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -11,8 +12,8 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Folders that something was pasted or sent into, newest first (DESIGN §5.13). The first one is the "last pasted
- * folder" of the "All" tab. {@code move.last} is still written for older builds; the old {@code move.pinned} /
+ * Folders that something was pasted or sent into, newest first (DESIGN §5.13). The first one of the device is the
+ * "last pasted folder" of the "All" tab. {@code move.last} is still written for older builds; the old {@code move.pinned} /
  * {@code move.recent} values stay untouched and only seed the list once.
  */
 public final class DestinationHistory {
@@ -25,24 +26,30 @@ public final class DestinationHistory {
     private DestinationHistory() {}
 
     /** Call when at least one item reached the folder. */
-    public static synchronized void record(File folder) {
+    public static synchronized void record(Destination folder) {
         try {
             SharedPreferences prefs = ModSettings.prefs();
             if (folder == null || prefs == null) return; // Before ModKit.init there is nothing to store into.
-            List<String> list = DestinationList.push(stored(prefs), folder.getPath());
-            prefs.edit().putString(KEY_HISTORY, DestinationList.encode(list)).putString(KEY_LAST, folder.getPath()).apply();
+            List<String> list = DestinationList.push(stored(prefs), folder.path);
+            SharedPreferences.Editor editor = prefs.edit().putString(KEY_HISTORY, DestinationList.encode(list));
+            // Older builds read this one as a path on the device.
+            if (!folder.remote()) editor.putString(KEY_LAST, folder.path);
+            editor.apply();
         } catch (Throwable t) {
             DiagLog.e(AREA, "record failed", t);
         }
     }
 
     /** The stored folders, newest first (they may no longer exist: check before use). */
-    public static synchronized List<File> recent() {
+    public static synchronized List<Destination> recent() {
         try {
             SharedPreferences prefs = ModSettings.prefs();
             if (prefs == null) return Collections.emptyList();
-            List<File> out = new ArrayList<>();
-            for (String path : stored(prefs)) out.add(new File(path));
+            List<Destination> out = new ArrayList<>();
+            for (String path : stored(prefs)) {
+                Destination folder = Destination.parse(path);
+                if (folder != null) out.add(folder);
+            }
             return out;
         } catch (Throwable t) {
             DiagLog.e(AREA, "recent failed", t);
@@ -50,19 +57,31 @@ public final class DestinationHistory {
         }
     }
 
-    /** Up to {@link DestinationList#MAX_SHOWN} stored folders that are directories now. Off the UI thread. */
-    public static List<File> existing() {
+    /** Up to {@link DestinationList#MAX_SHOWN} stored folders that can be offered: directories of the device, and
+     * folders of saved SMB connections, which are not asked (DESIGN 10.14). Off the UI thread. */
+    public static List<Destination> existing() {
         List<String> paths = new ArrayList<>();
-        for (File folder : recent()) paths.add(folder.getPath());
-        List<File> out = new ArrayList<>();
-        for (String path : DestinationList.visible(paths, path -> new File(path).isDirectory())) out.add(new File(path));
+        for (Destination folder : recent()) paths.add(folder.path);
+        List<Destination> out = new ArrayList<>();
+        for (String path : DestinationList.visible(paths, DestinationHistory::offered)) out.add(Destination.parse(path));
         return out;
     }
 
-    /** The last pasted folder (it may no longer exist: check before use), or null when there is none. */
-    public static File last() {
-        List<File> list = recent();
+    private static boolean offered(String path) {
+        Destination folder = Destination.parse(path);
+        return folder != null && (folder.remote() ? SmbPlaces.saved(folder.server()) : folder.folder().isDirectory());
+    }
+
+    /** The last used folder (it may no longer exist: check before use), or null when there is none. */
+    public static Destination last() {
+        List<Destination> list = recent();
         return list.isEmpty() ? null : list.get(0);
+    }
+
+    /** The last used folder of the device: the "All" tab of a media category never pastes to a server. */
+    public static File lastLocal() {
+        for (Destination folder : recent()) if (!folder.remote()) return folder.folder();
+        return null;
     }
 
     public static int size() {

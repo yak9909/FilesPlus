@@ -650,6 +650,75 @@ public final class JournalRecoverySelfTest {
         return 8;
     }
 
+    /** The saved connection was deleted: every item ends at once and nothing on the device is lost. */
+    private static int deletedConnection(int[] steps) throws IOException {
+        int count = 0;
+        for (int kind = 20; kind < 28; kind++) {
+            for (int crashPoint = 1; crashPoint <= steps[kind]; crashPoint++) {
+                Scenario work = scenario(kind);
+                work.fs.crashAt = crashPoint;
+                try {
+                    work.execute();
+                    throw new AssertionError("Unreached crash");
+                } catch (Crash expected) {
+                    work.afterCrash();
+                }
+                work.mounted = false;
+                java.util.Set<String> server = new java.util.HashSet<>(work.fs.nodes.keySet());
+                server.removeIf(path -> !FaultFs.remote(path));
+                Recovery.Access deleted = new Recovery.Access() {
+                    @Override public boolean mounted(String root) { return work.mounted(root); }
+                    @Override public String gone(String root) { return FaultFs.remote(root) ? "CONNECTION_DELETED" : null; }
+                    @Override public void checkPaths(Journal.Item item) {}
+                    @Override public void scan(Journal.Item item) {}
+                    @Override public void log(String message, Throwable error) {}
+                };
+                List<Journal.Job> jobs = new Recovery(work.fs, work.journal("second"), deleted).run(false);
+                for (Journal.Job job : jobs) {
+                    require(job.finished(), "case=" + kind + " crash=" + crashPoint + ": left unfinished");
+                }
+                String trash = work.sourceVolume + "/.FilesPlus/trash/";
+                boolean trashed = false;
+                for (String path : work.fs.nodes.keySet()) {
+                    if (!path.startsWith(trash)) continue;
+                    require(!path.endsWith("manifest.json.tmp"), "Left a temporary manifest");
+                    if (path.endsWith("/entry")) {
+                        require(work.complete(path), "case=" + kind + " crash=" + crashPoint + ": left a trash placeholder");
+                        trashed = true;
+                    }
+                }
+                require(work.complete(work.source) || trashed, "case=" + kind + " crash=" + crashPoint + ": lost the source");
+                server.removeAll(work.fs.nodes.keySet());
+                require(server.isEmpty(), "Touched the server of a deleted connection");
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static int skippedJobs() throws IOException {
+        Scenario work = scenario(20);
+        work.begin(work.journal("first"));
+        String disk = work.fs.disk(true);
+        new Recovery(work.fs, work.journal("second"), new Recovery.Access() {
+            @Override public boolean mounted(String root) { throw new AssertionError("Looked at a skipped job"); }
+            @Override public boolean skip(Journal.Job job) { return FaultFs.remote(job.volume); }
+            @Override public void checkPaths(Journal.Item item) {}
+            @Override public void scan(Journal.Item item) {}
+            @Override public void log(String message, Throwable error) {}
+        }).run(false);
+        require(disk.equals(work.fs.disk(true)), "A skipped job was changed");
+
+        // A paste with items that wait for a preview is still running while another paste triggers a recovery.
+        Scenario held = scenario(20);
+        Journal log = held.journal("first");
+        held.begin(log);
+        int before = held.fs.mutations;
+        new Recovery(held.fs, log, held).run(false);
+        require(held.fs.mutations == before, "Automatic recovery touched a live job");
+        return 2;
+    }
+
     private static int journalCases() throws IOException {
         Scenario work = scenario(4);
         Journal log = work.journal("first");
@@ -807,7 +876,8 @@ public final class JournalRecoverySelfTest {
     public static void main(String[] args) throws IOException {
         int[] steps = steps();
         int crashCases = crashSweep(steps);
-        int journalCases = journalCases() + lostReplies();
+        int journalCases = journalCases() + lostReplies() + skippedJobs();
+        crashCases += deletedConnection(steps);
         randomFaults(steps);
         System.out.println("Journal recovery: ALL PASS (" + crashCases + " crash points, " + journalCases
                 + " journal and volume checks, 1000 random runs, seed " + SEED + ")");
