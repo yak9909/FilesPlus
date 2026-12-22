@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-22T11:46:05",
-  "description": "## [1.0.0-dev.47](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.46...v1.0.0-dev.47) (2026-12-22)\n\n### ✨ New Features\n\n* Paste and send files from the device to SMB folders ([92276c9](https://github.com/yak9909/FilesPlus/commit/92276c9d1a9b62c44ab5f09caf4a69e6986ec03b))\n\n### 🐛 Bug Fixes\n\n* Close a paste record when the server goes away before the first copy ([d4cb890](https://github.com/yak9909/FilesPlus/commit/d4cb890d86dcaa07aed8e7aa1914399dbbd442b5))\n* Keep server copies that changed before the paste ended when undoing ([e8f3937](https://github.com/yak9909/FilesPlus/commit/e8f3937e88a9a401cf98b7a3166e26e463370131))\n* Keep the recovery notice quiet while a server is off ([ee2acec](https://github.com/yak9909/FilesPlus/commit/ee2acec7a786d220490428b9f47871747d66ba35))",
-  "download_url": "https://github.com/yak9909/FilesPlus/releases/download/v1.0.0-dev.47/patches-1.0.0-dev.47.mpp",
+  "created_at": "2026-12-22T16:15:50",
+  "description": "## [1.0.0-dev.48](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.47...v1.0.0-dev.48) (2026-12-22)\n\n### 🐛 Bug Fixes\n\n* Close the SMB file even when no thread can be started ([1152b53](https://github.com/yak9909/FilesPlus/commit/1152b5329fbb4fef7ffeab93b3a6e09788c97744))\n* Read SMB files ahead in parallel and keep what was read across seeks ([4abbbb9](https://github.com/yak9909/FilesPlus/commit/4abbbb9dc2079455cc632d3960eb5fda98f5c317))\n* Recover faster from a silent SMB server and never read ahead on repeated reads ([a6972c1](https://github.com/yak9909/FilesPlus/commit/a6972c1c48a2145a5eaea1fef5b5da2be195c3ae))",
+  "download_url": "https://github.com/yak9909/FilesPlus/releases/download/v1.0.0-dev.48/patches-1.0.0-dev.48.mpp",
   "signature_download_url": "",
-  "version": "1.0.0-dev.47"
+  "version": "1.0.0-dev.48"
 }

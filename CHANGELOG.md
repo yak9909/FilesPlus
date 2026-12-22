@@ -1,3 +1,11 @@
+## [1.0.0-dev.48](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.47...v1.0.0-dev.48) (2026-12-22)
+
+### 🐛 Bug Fixes
+
+* Close the SMB file even when no thread can be started ([1152b53](https://github.com/yak9909/FilesPlus/commit/1152b5329fbb4fef7ffeab93b3a6e09788c97744))
+* Read SMB files ahead in parallel and keep what was read across seeks ([4abbbb9](https://github.com/yak9909/FilesPlus/commit/4abbbb9dc2079455cc632d3960eb5fda98f5c317))
+* Recover faster from a silent SMB server and never read ahead on repeated reads ([a6972c1](https://github.com/yak9909/FilesPlus/commit/a6972c1c48a2145a5eaea1fef5b5da2be195c3ae))
+
 ## [1.0.0-dev.47](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.46...v1.0.0-dev.47) (2026-12-22)
 
 ### ✨ New Features
