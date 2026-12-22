@@ -11,6 +11,7 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 
 import app.filesplus.extension.DiagLog;
+import app.filesplus.extension.smb.SmbRoots;
 
 import org.videolan.libvlc.LibVLC;
 import org.videolan.libvlc.Media;
@@ -18,6 +19,7 @@ import org.videolan.libvlc.MediaPlayer;
 import org.videolan.libvlc.interfaces.IMedia;
 import org.videolan.libvlc.interfaces.IVLCVout;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.util.Locale;
 import java.util.Map;
@@ -34,6 +36,12 @@ import java.util.concurrent.TimeUnit;
  */
 final class VlcPlayer implements SurfaceHolder.Callback {
     private static final String TAG = "Vlc";
+    /**
+     * How much libVLC reads before it shows anything, for files on the network. When a read takes longer than this,
+     * libVLC 3 starts its decoder afresh and shows grey pictures up to the next key frame. Every start and seek
+     * waits for as much, so no longer than needed.
+     */
+    private static final int NETWORK_CACHING_MS = 2_000;
     /** Main thread only. */
     private static final Map<SurfaceView, Executor> workers = new WeakHashMap<>();
 
@@ -41,6 +49,7 @@ final class VlcPlayer implements SurfaceHolder.Callback {
     private final VlcState state;
     private final SurfaceView view;
     private final String uri;
+    private final boolean network;
     private float volume = 1f;
     private final Executor worker;
     private Session session;
@@ -56,6 +65,7 @@ final class VlcPlayer implements SurfaceHolder.Callback {
         this.state = new VlcState(host, SystemClock::elapsedRealtime);
         this.view = view;
         this.uri = uri;
+        this.network = SmbRoots.owns(view.getContext().getPackageName(), Uri.parse(uri));
         this.worker = workers.computeIfAbsent(view, v -> worker("FilesPlus-VLC"));
     }
 
@@ -112,6 +122,8 @@ final class VlcPlayer implements SurfaceHolder.Callback {
 
     long positionMs() { return state.positionMs(); }
 
+    boolean network() { return network; }
+
     boolean wantsPlay() { return state.wantsPlay(); }
 
     private boolean started() { return session != null && session.started; }
@@ -157,6 +169,8 @@ final class VlcPlayer implements SurfaceHolder.Callback {
                 if (file == null) throw new IOException("no file descriptor");
                 media = new Media(vlc, file.getFileDescriptor());
                 media.setHWDecoderEnabled(false, false);
+                // To libVLC the descriptor is a local file.
+                if (network) media.addOption(":file-caching=" + NETWORK_CACHING_MS);
                 player = new MediaPlayer(vlc);
                 main.post(this::start);
             } catch (Throwable t) {
@@ -220,7 +234,8 @@ final class VlcPlayer implements SurfaceHolder.Callback {
                         size();
                         break;
                     case MediaPlayer.Event.EndReached:
-                        state.ended();
+                        if (network && state.cutShort()) fail(new EOFException("The file could not be read to its end"));
+                        else state.ended();
                         break;
                     case MediaPlayer.Event.EncounteredError:
                         fail(new IOException("libVLC could not play the file"));
