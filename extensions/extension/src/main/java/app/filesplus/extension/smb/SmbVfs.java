@@ -195,6 +195,11 @@ public final class SmbVfs {
     /** Opens a file for sequential reading starting at the byte offset (an offset read, nothing is skipped over the wire). */
     public InputStream openRead(String path, long offset) throws IOException {
         if (offset < 0) throw new IllegalArgumentException("Negative offset");
+        return new ReadStream(openFile(path), offset);
+    }
+
+    /** Opens a file for reads at any offset; its size and time come from the same handle. */
+    ReadFile openFile(String path) throws IOException {
         String p = SmbPath.normalize(path);
         if (p.isEmpty()) throw new IllegalArgumentException("Not a file");
         Target target = resolve(p);
@@ -203,11 +208,13 @@ public final class SmbVfs {
         for (int attempt = 0; ; attempt++) {
             DiskShare share = requireDisk(SmbSessionPool.acquire(connection, target.share, passwordOverride),
                     target.share);
+            File file = null;
             try {
-                File file = share.openFile(SmbPath.toSmb(target.path), EnumSet.of(AccessMask.GENERIC_READ), null,
+                file = share.openFile(SmbPath.toSmb(target.path), EnumSet.of(AccessMask.GENERIC_READ), null,
                         SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null);
-                return new ReadStream(connection.id, target.share, share, file, offset);
+                return new ReadFile(connection, p, target.share, share, file, file.getFileInformation());
             } catch (RuntimeException e) {
+                if (file != null) file.closeSilently();
                 SmbSessionPool.release(connection.id, target.share, share);
                 if (SmbErrors.isHandleLost(e)) {
                     DiagLog.i("smb", "Server closed a handle (" + SmbErrors.describe(e) + ") opening a file on "
@@ -406,19 +413,62 @@ public final class SmbVfs {
         throw new IOException("'" + shareName + "' is not a disk share");
     }
 
-    /** Reads with explicit file offsets and releases the share when closed. */
-    private static final class ReadStream extends InputStream {
+    /** An open file: reads at any offset from any thread, and releases the share when closed. */
+    static final class ReadFile implements SmbReadAhead.Source {
+        final long size;
+        /** Changes when the file is replaced or rewritten; names its blocks in the read cache. */
+        final String version;
         private final String id;
         private final String shareName;
         private final DiskShare share;
         private final File file;
+        private boolean closed;
+
+        ReadFile(SmbConnection connection, String path, String shareName, DiskShare share, File file,
+                 FileAllInformation info) {
+            this.id = connection.id;
+            this.shareName = shareName;
+            this.share = share;
+            this.file = file;
+            size = info.getStandardInformation().getEndOfFile();
+            version = connection.id + '\n' + connection.targetKey() + '\n' + path + '\n' + size + '\n'
+                    + info.getBasicInformation().getLastWriteTime().getWindowsTimeStamp() + '\n'
+                    + info.getInternalInformation().getIndexNumber();
+        }
+
+        @Override
+        public int readAt(long offset, byte[] buffer, int start, int length) throws IOException {
+            try {
+                return file.read(buffer, offset, start, length);
+            } catch (RuntimeException e) {
+                if (SmbErrors.isConnectionBroken(e)) SmbSessionPool.invalidate(id, shareName, share);
+                // Callers only expect IOException.
+                throw new IOException(SmbErrors.describe(e), e);
+            }
+        }
+
+        @Override
+        public void close() {
+            synchronized (this) {
+                if (closed) return;
+                closed = true;
+            }
+            try {
+                file.close();
+            } catch (Throwable ignored) {
+                // The share may already be gone; nothing to report.
+            }
+            SmbSessionPool.release(id, shareName, share);
+        }
+    }
+
+    /** Reads with explicit file offsets and releases the share when closed. */
+    private static final class ReadStream extends InputStream {
+        private final ReadFile file;
         private long position;
         private boolean closed;
 
-        ReadStream(String id, String shareName, DiskShare share, File file, long position) {
-            this.id = id;
-            this.shareName = shareName;
-            this.share = share;
+        ReadStream(ReadFile file, long position) {
             this.file = file;
             this.position = position;
         }
@@ -434,16 +484,10 @@ public final class SmbVfs {
         public int read(byte[] buffer, int offset, int length) throws IOException {
             if (closed) throw new IOException("Stream closed");
             if (length == 0) return 0;
-            try {
-                int count = file.read(buffer, position, offset, length);
-                if (count <= 0) return -1;
-                position += count;
-                return count;
-            } catch (RuntimeException e) {
-                if (SmbErrors.isConnectionBroken(e)) SmbSessionPool.invalidate(id, shareName, share);
-                // Stream callers only expect IOException.
-                throw new IOException(SmbErrors.describe(e), e);
-            }
+            int count = file.readAt(position, buffer, offset, length);
+            if (count <= 0) return -1;
+            position += count;
+            return count;
         }
 
         @Override
@@ -455,14 +499,8 @@ public final class SmbVfs {
 
         @Override
         public void close() {
-            if (closed) return;
             closed = true;
-            try {
-                file.close();
-            } catch (Throwable ignored) {
-                // The share may already be gone; nothing to report.
-            }
-            SmbSessionPool.release(id, shareName, share);
+            file.close();
         }
     }
 }

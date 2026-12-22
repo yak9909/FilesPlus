@@ -177,6 +177,7 @@ public final class SmbDiagnostics {
         StringBuilder report = new StringBuilder("Open proxy FDs: ").append(OPEN_PROXIES.get())
                 .append("  |  Live proxy threads: ").append(PROXY_THREADS.get());
         List<String> entries = SmbSessionPool.diagnosticEntries();
+        report.append('\n').append(SmbReadAhead.report());
         report.append("\nPool entries: ").append(entries.size());
         for (String entry : entries) report.append('\n').append(entry);
         synchronized (LOCK) {
