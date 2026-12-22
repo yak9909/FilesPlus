@@ -1,3 +1,9 @@
+## [1.0.0-dev.49](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.48...v1.0.0-dev.49) (2026-12-22)
+
+### ✨ New Features
+
+* Play 4K and unsupported videos with libVLC ([2da5f08](https://github.com/yak9909/FilesPlus/commit/2da5f08db9ac923e96f0dda421d80a48e0b12f66))
+
 ## [1.0.0-dev.48](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.47...v1.0.0-dev.48) (2026-12-22)
 
 ### 🐛 Bug Fixes

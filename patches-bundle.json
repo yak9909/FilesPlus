@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-22T16:15:50",
-  "description": "## [1.0.0-dev.48](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.47...v1.0.0-dev.48) (2026-12-22)\n\n### 🐛 Bug Fixes\n\n* Close the SMB file even when no thread can be started ([1152b53](https://github.com/yak9909/FilesPlus/commit/1152b5329fbb4fef7ffeab93b3a6e09788c97744))\n* Read SMB files ahead in parallel and keep what was read across seeks ([4abbbb9](https://github.com/yak9909/FilesPlus/commit/4abbbb9dc2079455cc632d3960eb5fda98f5c317))\n* Recover faster from a silent SMB server and never read ahead on repeated reads ([a6972c1](https://github.com/yak9909/FilesPlus/commit/a6972c1c48a2145a5eaea1fef5b5da2be195c3ae))",
-  "download_url": "https://github.com/yak9909/FilesPlus/releases/download/v1.0.0-dev.48/patches-1.0.0-dev.48.mpp",
+  "created_at": "2026-12-22T19:31:24",
+  "description": "## [1.0.0-dev.49](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.48...v1.0.0-dev.49) (2026-12-22)\n\n### ✨ New Features\n\n* Play 4K and unsupported videos with libVLC ([2da5f08](https://github.com/yak9909/FilesPlus/commit/2da5f08db9ac923e96f0dda421d80a48e0b12f66))",
+  "download_url": "https://github.com/yak9909/FilesPlus/releases/download/v1.0.0-dev.49/patches-1.0.0-dev.49.mpp",
   "signature_download_url": "",
-  "version": "1.0.0-dev.48"
+  "version": "1.0.0-dev.49"
 }
