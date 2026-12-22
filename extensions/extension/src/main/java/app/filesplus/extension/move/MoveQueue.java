@@ -461,6 +461,11 @@ public final class MoveQueue {
                 reportPaste(context, paste);
                 return;
             }
+            if (dest.remote()) {
+                // Before counting: finishing an interrupted cut puts its source in the trash.
+                SmbPlaces.retry(dest.path);
+                OperationJournal.settle(context, dest.path);
+            }
             // Count current data before creating the destination or starting any item, including deferred ones.
             List<String> presentPaths = new ArrayList<>();
             List<String> missingPaths = new ArrayList<>();
@@ -497,10 +502,6 @@ public final class MoveQueue {
                 paste.gateSources = presentPaths;
                 paste.gateDestination = dest.path;
             }
-            if (dest.remote()) {
-                SmbPlaces.retry(dest.path);
-                OperationJournal.settle(context, dest.path);
-            }
             paste.record = OperationJournal.begin(context, dest, presentPaths, paste.state.mode == Clipboard.Mode.COPY,
                     PasteRules.maxEntries() + 1);
             // Bytes that are copied (not renamed) must fit with 64 MB to spare before anything starts (§10.8).
@@ -509,7 +510,15 @@ public final class MoveQueue {
                 if (item.pathKind != Journal.PathKind.RENAME) copyBytes += paste.budget.bytesOf(item.source);
             }
             if (copyBytes > 0) {
-                long missingBytes = JobSize.missingBytes(freeSpace(dest), copyBytes);
+                long free;
+                try {
+                    free = freeSpace(dest);
+                } catch (IOException e) {
+                    // Nothing was started: an item left as planned would show up later as an interrupted paste.
+                    for (Journal.Item item : paste.record.items) OperationJournal.fail(item, "DESTINATION_UNAVAILABLE");
+                    throw e;
+                }
+                long missingBytes = JobSize.missingBytes(free, copyBytes);
                 if (missingBytes > 0) {
                     release(claimed);
                     paste.result.refused = PasteRules.Reason.NO_SPACE;

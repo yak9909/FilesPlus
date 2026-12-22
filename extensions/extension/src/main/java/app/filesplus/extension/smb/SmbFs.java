@@ -132,9 +132,14 @@ public final class SmbFs implements Fs {
 
     private static DiskEntry open(DiskShare share, String path, Set<AccessMask> access, SMB2CreateDisposition how,
                                   SMB2CreateOptions... kind) {
+        return open(share, path, access, SMB2ShareAccess.ALL, how, kind);
+    }
+
+    private static DiskEntry open(DiskShare share, String path, Set<AccessMask> access, Set<SMB2ShareAccess> others,
+                                  SMB2CreateDisposition how, SMB2CreateOptions... kind) {
         EnumSet<SMB2CreateOptions> options = EnumSet.of(SMB2CreateOptions.FILE_OPEN_REPARSE_POINT);
         for (SMB2CreateOptions option : kind) options.add(option);
-        return share.open(path, access, null, SMB2ShareAccess.ALL, how, options);
+        return share.open(path, access, null, others, how, options);
     }
 
     private Stat stat(DiskEntry entry) {
@@ -216,11 +221,15 @@ public final class SmbFs implements Fs {
         });
     }
 
-    /** Compares and deletes through one handle, so a file changed in between is never the one that goes. */
+    /**
+     * Compares and deletes through one handle that lets nobody write meanwhile, so a file changed in between is never
+     * the one that goes. A file someone has open for writing is refused by the server and stays.
+     */
     @Override public boolean unlinkUnchanged(String path, Stat expected) throws IOException {
         String name = inside(path);
         return write(path, share -> {
             try (DiskEntry entry = open(share, name, EnumSet.of(AccessMask.DELETE, AccessMask.FILE_READ_ATTRIBUTES),
+                    EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ, SMB2ShareAccess.FILE_SHARE_DELETE),
                     SMB2CreateDisposition.FILE_OPEN, SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)) {
                 if (!expected.unchanged(stat(entry))) return false;
                 entry.deleteOnClose();

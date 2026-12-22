@@ -118,13 +118,13 @@ public final class SmbRoots {
         }
     }
 
-    /** Implemented by the native All storage catalogue observer. */
     /** The folder screen of the storage browser. */
     public interface ListReload {
         /** Loads the open folder again, sorted as it is now. Main thread, while its view exists. */
         void modKitReloadList();
     }
 
+    /** Implemented by the native All storage catalogue observer. */
     public interface RootRefresh {
         void modKitRefreshSmbRoots(List<?> original);
     }

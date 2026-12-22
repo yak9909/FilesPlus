@@ -24,7 +24,11 @@ public final class DestinationListTest {
         eq("push leaves the input alone", full.size(), 20);
         eq("push ignores null", DestinationList.push(list("/a"), null), list("/a"));
         eq("push ignores a relative path", DestinationList.push(list("/a"), "h/s"), list("/a"));
-        eq("push takes a server folder", DestinationList.push(list("/a", "smb://c/s/x"), "smb://c/S/x"), list("smb://c/S/x", "/a"));
+        eq("push takes a server folder", DestinationList.push(list("/a", "smb://c/s/x"), "smb://c/s/x"), list("smb://c/s/x", "/a"));
+        eq("server folders tell case apart", DestinationList.push(list("smb://c/s/x"), "smb://c/s/X"),
+                list("smb://c/s/X", "smb://c/s/x"));
+        eq("server folders keep a space at the end", DestinationList.decode("smb://c/s/x \nsmb://c/s/x"),
+                list("smb://c/s/x ", "smb://c/s/x"));
 
         eq("decode skips blanks and other lines", DestinationList.decode("/a\n\nsmb://x/y\nftp://x\n/b\n"), list("/a", "smb://x/y", "/b"));
         eq("decode null", DestinationList.decode(null), list());

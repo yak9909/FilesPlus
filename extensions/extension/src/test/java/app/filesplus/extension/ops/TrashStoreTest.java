@@ -29,6 +29,7 @@ public final class TrashStoreTest {
         final long device;
         final long inode;
         byte[] bytes;
+        FileTime mtime = FileTime.fromMillis(1000);
         Node(Fs.Type type, long device, long inode, byte[] bytes) {
             this.type = type; this.device = device; this.inode = inode; this.bytes = bytes;
         }
@@ -54,10 +55,12 @@ public final class TrashStoreTest {
         boolean has(String path) { return nodes.containsKey(path); }
         /** Changes the size in place (same inode), as an edit of the file would. */
         void resize(String path, int size) { nodes.get(path).bytes = new byte[size]; }
+        /** An edit in place that keeps the size. */
+        void touch(String path, long millis) { nodes.get(path).mtime = FileTime.fromMillis(millis); }
 
         @Override public Stat lstat(String path) {
             Node n = nodes.get(path);
-            return n == null ? null : new Stat(n.type, n.bytes.length, FileTime.fromMillis(1000), n.inode, n.device);
+            return n == null ? null : new Stat(n.type, n.bytes.length, n.mtime, n.inode, n.device);
         }
         @Override public Directory openDirectory(String path, Stat expected) throws IOException {
             Stat current = lstat(path);

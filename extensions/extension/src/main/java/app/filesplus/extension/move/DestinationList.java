@@ -11,13 +11,15 @@ import java.util.function.Predicate;
 /**
  * The list behind {@link DestinationHistory}: absolute folder paths of the device and
  * {@code smb://} folders of saved connections, newest first. Plain Java, so it is tested on
- * the JVM. Paths compare without case (shared storage and SD cards do not tell case apart).
+ * the JVM. Paths of the device compare without case (shared storage and SD cards do not tell
+ * case apart); a server may tell case apart, so its folders compare exactly.
  */
 final class DestinationList {
     /** How many folders are stored. */
     static final int MAX_STORED = 20;
     /** How many existing folders the send-to dialog shows. */
     static final int MAX_SHOWN = 5;
+    private static final String SERVER = "smb://";
 
     private DestinationList() {}
 
@@ -27,7 +29,7 @@ final class DestinationList {
         List<String> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (String line : raw.split("\n")) {
-            String path = line.trim();
+            String path = line.startsWith(SERVER) ? line : line.trim(); // A server folder's name may end in a space.
             if (!valid(path) || !seen.add(key(path))) continue;
             out.add(path);
             if (out.size() == MAX_STORED) break;
@@ -74,10 +76,10 @@ final class DestinationList {
     }
 
     private static boolean valid(String path) {
-        return path != null && (path.startsWith("/") || path.startsWith("smb://"));
+        return path != null && (path.startsWith("/") || path.startsWith(SERVER));
     }
 
     private static String key(String path) {
-        return path.toLowerCase(Locale.ROOT);
+        return path.startsWith(SERVER) ? path : path.toLowerCase(Locale.ROOT);
     }
 }

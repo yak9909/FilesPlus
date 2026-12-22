@@ -26,13 +26,16 @@ public final class PasteUndo {
         final String trashOpId;
         /** Only for a server target: the source as it was sent, by path relative to it. */
         final Map<String, Fs.Stat> sent;
+        /** Only for a server target: the file or folder the paste made there, as checked before it got its name. */
+        final Fs.Stat made;
 
         public Candidate(Kind kind, boolean done, String source, String target, String sourceVolume, String trashOpId) {
-            this(kind, done, source, target, sourceVolume, trashOpId, Collections.emptyMap());
+            this(kind, done, source, target, sourceVolume, trashOpId, Collections.emptyMap(), null);
         }
 
         public Candidate(Kind kind, boolean done, String source, String target, String sourceVolume, String trashOpId,
-                         Map<String, Fs.Stat> sent) {
+                         Map<String, Fs.Stat> sent, Fs.Stat made) {
+            this.made = made;
             this.kind = kind;
             this.done = done;
             this.source = source;
@@ -117,7 +120,7 @@ public final class PasteUndo {
                 }
             }
             out.add(new Candidate(kind(job.mode, item.pathKind), done, item.source, item.target(), item.sourceVolume,
-                    item.trashId, sent));
+                    item.trashId, sent, item.verifiedIdentity));
         }
         return out;
     }
@@ -147,20 +150,33 @@ public final class PasteUndo {
         return entries.isEmpty() ? null : new Record(token, destination, entries);
     }
 
-    /** Everything a paste made on a server that is still what was sent. What is missing here is never deleted. */
+    /**
+     * Everything a paste made on a server that is still what was sent. What is missing here is never deleted. The
+     * record is taken when the whole paste ends, which can be long after one item arrived, so anything that may have
+     * changed since then is left out: another file or folder under that name, another size, another time than the
+     * source's (which every copy gets).
+     */
     private static Map<String, Fs.Stat> copies(Fs fs, Candidate candidate) {
         Map<String, Fs.Stat> copies = new LinkedHashMap<>();
+        if (candidate.made == null) return copies;
         try {
             for (Map.Entry<String, Fs.Stat> sent : candidate.sent.entrySet()) {
                 Fs.Stat now = fs.lstat(fs.child(candidate.target, sent.getKey()));
                 Fs.Stat source = sent.getValue();
-                if (now != null && now.type == source.type
-                        && (now.type == Fs.Type.DIRECTORY || now.size == source.size)) copies.put(sent.getKey(), now);
+                boolean root = sent.getKey().isEmpty();
+                if (root && !candidate.made.sameFile(now)) return new LinkedHashMap<>();
+                if (now != null && now.type == source.type && (now.type == Fs.Type.DIRECTORY
+                        || now.size == source.size && sameTime(now, source))) copies.put(sent.getKey(), now);
             }
         } catch (IOException e) {
             // The server went away: what was recorded so far is still true.
         }
         return copies;
+    }
+
+    /** Equal up to the coarsest clock of a server's file system (FAT keeps two seconds). */
+    private static boolean sameTime(Fs.Stat a, Fs.Stat b) {
+        return Math.abs(a.mtime.toMillis() - b.mtime.toMillis()) <= 2000;
     }
 
     /** Whether the source of a copy is still on the device as it was sent, so its copy is not the last one. */

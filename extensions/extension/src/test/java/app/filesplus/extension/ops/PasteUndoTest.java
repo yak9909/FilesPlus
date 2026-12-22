@@ -27,6 +27,7 @@ public final class PasteUndoTest {
         serverCopyRemoved();
         serverCopyChangedStays();
         serverCopyReplacedStays();
+        serverCopyChangedBeforeRecordStays();
         serverUnreachable();
         serverCopySourceMustStay();
         System.out.println(checks + " checks");
@@ -210,12 +211,44 @@ public final class PasteUndoTest {
     }
 
     private static PasteUndo.Record sent(TrashStoreTest.MemFs fs, PasteUndo.Kind kind) throws Exception {
+        return sent(fs, kind, fs.lstat(TO + "/F"), fs.lstat(TO + "/g.txt"));
+    }
+
+    private static PasteUndo.Record sent(TrashStoreTest.MemFs fs, PasteUndo.Kind kind, Fs.Stat madeFolder,
+                                         Fs.Stat madeFile) throws Exception {
         Map<String, Fs.Stat> folder = JournalTree.snapshot(fs, "/vol/src/F", 100, true, fs.lstat("/vol/src/F"));
         Map<String, Fs.Stat> file = new LinkedHashMap<>();
         file.put("", fs.lstat("/vol/src/g.txt"));
         return PasteUndo.capture(fs, "s", TO, Arrays.asList(
-                new PasteUndo.Candidate(kind, true, "/vol/src/F", TO + "/F", "/vol", "s-0", folder),
-                new PasteUndo.Candidate(kind, true, "/vol/src/g.txt", TO + "/g.txt", "/vol", "s-1", file)));
+                new PasteUndo.Candidate(kind, true, "/vol/src/F", TO + "/F", "/vol", "s-0", folder, madeFolder),
+                new PasteUndo.Candidate(kind, true, "/vol/src/g.txt", TO + "/g.txt", "/vol", "s-1", file, madeFile)));
+    }
+
+    /** The record is taken when the whole paste ends: what changed on the server before that is not the copy. */
+    private static void serverCopyChangedBeforeRecordStays() throws Exception {
+        TrashStoreTest.MemFs fs = server();
+        fs.touch(TO + "/F/sub/deep.txt", 60_000); // edited in place, the same size
+        fs.touch(TO + "/F/a.txt", 2_500); // only the coarse clock of the server's file system
+        fs.touch(TO + "/g.txt", 60_000);
+        PasteUndo.Record edited = sent(fs, PasteUndo.Kind.COPY_MOVE);
+        check(edited.entries.size() == 2, "early change: a cut can still come back");
+        check(!PasteUndo.removeCopies(fs, edited.entries.get(0), (m, e) -> {}) && fs.has(TO + "/F/sub/deep.txt")
+                && !fs.has(TO + "/F/a.txt"), "early change: the edited file in a folder stays");
+        check(!PasteUndo.removeCopies(fs, edited.entries.get(1), (m, e) -> {}) && fs.has(TO + "/g.txt"),
+                "early change: the edited file stays");
+
+        fs = server();
+        Fs.Stat folder = fs.lstat(TO + "/F");
+        Fs.Stat file = fs.lstat(TO + "/g.txt");
+        fs.nodes.remove(TO + "/g.txt");
+        fs.file(TO + "/g.txt", "g"); // another file with the same size and time
+        fs.nodes.remove(TO + "/F");
+        fs.dir(TO + "/F"); // another folder of that name
+        PasteUndo.Record replaced = sent(fs, PasteUndo.Kind.COPY_MOVE, folder, file);
+        check(!PasteUndo.removeCopies(fs, replaced.entries.get(0), (m, e) -> {}) && fs.has(TO + "/F/a.txt"),
+                "early change: the replaced folder stays");
+        check(!PasteUndo.removeCopies(fs, replaced.entries.get(1), (m, e) -> {}) && fs.has(TO + "/g.txt"),
+                "early change: the replaced file stays");
     }
 
     private static void serverCopyRemoved() throws Exception {
@@ -266,12 +299,13 @@ public final class PasteUndoTest {
         Map<String, Fs.Stat> file = new LinkedHashMap<>();
         file.put("", fs.lstat("/vol/src/g.txt"));
         PasteUndo.Record cut = PasteUndo.capture(down, "s", TO, Arrays.asList(new PasteUndo.Candidate(
-                PasteUndo.Kind.COPY_MOVE, true, "/vol/src/g.txt", TO + "/g.txt", "/vol", "s-0", file)));
+                PasteUndo.Kind.COPY_MOVE, true, "/vol/src/g.txt", TO + "/g.txt", "/vol", "s-0", file,
+                fs.lstat(TO + "/g.txt"))));
         check(cut != null && cut.entries.size() == 1, "server down: cut kept");
         check(!PasteUndo.removeCopies(fs, cut.entries.get(0), (m, e) -> {}) && fs.has(TO + "/g.txt"),
                 "server down: unrecorded copy stays");
         check(PasteUndo.capture(down, "s", TO, Arrays.asList(new PasteUndo.Candidate(PasteUndo.Kind.COPY, true,
-                "/vol/src/g.txt", TO + "/g.txt", "/vol", "s-0", file))) == null, "server down: copy has no undo");
+                "/vol/src/g.txt", TO + "/g.txt", "/vol", "s-0", file, fs.lstat(TO + "/g.txt")))) == null, "server down: copy has no undo");
         int[] logged = {0};
         check(!PasteUndo.removeCopies(down, sent(fs, PasteUndo.Kind.COPY).entries.get(1), (m, e) -> logged[0]++)
                 && logged[0] > 0, "server down: removal reports failure");
