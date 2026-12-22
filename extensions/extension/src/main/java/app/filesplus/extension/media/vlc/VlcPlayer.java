@@ -7,10 +7,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import android.provider.DocumentsContract;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 
 import app.filesplus.extension.DiagLog;
+import app.filesplus.extension.smb.SmbReadFailures;
 import app.filesplus.extension.smb.SmbRoots;
 
 import org.videolan.libvlc.LibVLC;
@@ -49,7 +51,10 @@ final class VlcPlayer implements SurfaceHolder.Callback {
     private final VlcState state;
     private final SurfaceView view;
     private final String uri;
-    private final boolean network;
+    /** The document id of a file on SMB, null for any other. */
+    private final String remote;
+    /** The last failure was the connection's, not libVLC's. */
+    private boolean lost;
     private float volume = 1f;
     private final Executor worker;
     private Session session;
@@ -65,7 +70,8 @@ final class VlcPlayer implements SurfaceHolder.Callback {
         this.state = new VlcState(host, SystemClock::elapsedRealtime);
         this.view = view;
         this.uri = uri;
-        this.network = SmbRoots.owns(view.getContext().getPackageName(), Uri.parse(uri));
+        Uri parsed = Uri.parse(uri);
+        this.remote = SmbRoots.isProviderUri(parsed, view.getContext()) ? DocumentsContract.getDocumentId(parsed) : null;
         this.worker = workers.computeIfAbsent(view, v -> worker("FilesPlus-VLC"));
     }
 
@@ -122,7 +128,7 @@ final class VlcPlayer implements SurfaceHolder.Callback {
 
     long positionMs() { return state.positionMs(); }
 
-    boolean network() { return network; }
+    boolean lostFile() { return lost; }
 
     boolean wantsPlay() { return state.wantsPlay(); }
 
@@ -165,16 +171,20 @@ final class VlcPlayer implements SurfaceHolder.Callback {
             try {
                 if (closed) return;
                 LibVLC vlc = VlcLibrary.get(context);
+                if (remote != null) SmbReadFailures.forget(remote);
                 file = context.getContentResolver().openFileDescriptor(Uri.parse(uri), "r");
                 if (file == null) throw new IOException("no file descriptor");
                 media = new Media(vlc, file.getFileDescriptor());
                 media.setHWDecoderEnabled(false, false);
                 // To libVLC the descriptor is a local file.
-                if (network) media.addOption(":file-caching=" + NETWORK_CACHING_MS);
+                if (remote != null) media.addOption(":file-caching=" + NETWORK_CACHING_MS);
                 player = new MediaPlayer(vlc);
                 main.post(this::start);
             } catch (Throwable t) {
-                main.post(() -> fail(t));
+                main.post(() -> {
+                    lost = remote != null && t instanceof IOException;
+                    fail(t);
+                });
             }
         }
 
@@ -234,8 +244,12 @@ final class VlcPlayer implements SurfaceHolder.Callback {
                         size();
                         break;
                     case MediaPlayer.Event.EndReached:
-                        if (network && state.cutShort()) fail(new EOFException("The file could not be read to its end"));
-                        else state.ended();
+                        if (remote != null && state.cutShort() && SmbReadFailures.pending(remote)) {
+                            lost = true;
+                            fail(new EOFException("The file could not be read to its end"));
+                        } else {
+                            state.ended();
+                        }
                         break;
                     case MediaPlayer.Event.EncounteredError:
                         fail(new IOException("libVLC could not play the file"));

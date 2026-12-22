@@ -71,6 +71,7 @@ public final class VlcVideoBridge implements VlcState.Host {
         openings++;
         errorHeld = false;
         failedAt = -1;
+        lostAt = -1;
         wantPlay = false;
         try {
             if (vlc == null && !gaveUp && VlcSwitch.fromStart(ModSettings.mediaEngine()) && !VlcLibrary.unavailable()) {
@@ -219,7 +220,7 @@ public final class VlcVideoBridge implements VlcState.Host {
             if (canGoBack && open && !gaveUp) {
                 long at = vlc == null ? 0 : vlc.positionMs() * MS;
                 // A lost connection says nothing about libVLC: it may take over again once the file can be read.
-                gaveUp = vlc == null || !vlc.network() || !VlcSwitch.worthRetry(at / MS, lostAt);
+                gaveUp = vlc == null || !vlc.lostFile() || !VlcSwitch.worthRetry(at / MS, lostAt);
                 lostAt = at / MS;
                 float speed = vlc == null ? 1f : vlc.speed();
                 vlc = null;

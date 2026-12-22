@@ -213,7 +213,7 @@ public final class SmbDocumentsProvider extends DocumentsProvider {
             thread = new ProxyThread();
             thread.start();
             StorageManager storage = getContext().getSystemService(StorageManager.class);
-            ProxyReader reader = new ProxyReader(file, pathTag, length, thread);
+            ProxyReader reader = new ProxyReader(file, documentId, pathTag, length, thread);
             ParcelFileDescriptor fd = storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, reader,
                     new Handler(thread.getLooper()));
             reader.fdOpened();
@@ -329,14 +329,16 @@ public final class SmbDocumentsProvider extends DocumentsProvider {
     /** Serves reads of one file to the kernel through SmbReadAhead; runs on its own handler thread. */
     private static final class ProxyReader extends ProxyFileDescriptorCallback {
         private final SmbReadAhead file;
+        private final String documentId;
         private final String pathTag;
         private final long size;
         private final HandlerThread thread;
         private boolean opened;
         private boolean released;
 
-        ProxyReader(SmbReadAhead file, String pathTag, long size, HandlerThread thread) {
+        ProxyReader(SmbReadAhead file, String documentId, String pathTag, long size, HandlerThread thread) {
             this.file = file;
+            this.documentId = documentId;
             this.pathTag = pathTag;
             this.size = size;
             this.thread = thread;
@@ -367,9 +369,11 @@ public final class SmbDocumentsProvider extends DocumentsProvider {
             int total = 0;
             try {
                 total = file.read(offset, data, length);
+                SmbReadFailures.read(documentId, offset, total);
                 return total;
             } catch (Throwable t) {
                 error = t;
+                SmbReadFailures.failed(documentId, offset);
                 throw new ErrnoException("onRead", OsConstants.EIO);
             } finally {
                 timing.finishRead(offset, total, error);

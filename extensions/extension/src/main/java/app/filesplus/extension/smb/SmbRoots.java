@@ -66,11 +66,6 @@ public final class SmbRoots {
         DiagLog.e("smb", "Storage browser hook failed", error);
     }
 
-    /** True for a file of this app's SMB provider. */
-    public static boolean owns(String packageName, Uri uri) {
-        return "content".equals(uri.getScheme()) && authority(packageName).equals(uri.getAuthority());
-    }
-
     static String authority(String packageName) {
         return packageName + AUTHORITY_SUFFIX;
     }
