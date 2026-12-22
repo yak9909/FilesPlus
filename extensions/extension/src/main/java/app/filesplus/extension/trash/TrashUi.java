@@ -24,9 +24,9 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * "Restore" and "Delete permanently" in the storage browser (DESIGN 5.12.5). The unit is one operation folder of a
- * trash: rows of {@code .FilesPlus/trash} get the items on their ︙, long press and selection; inside an operation
- * folder the top ︙ gets them for that folder. Everything else under .FilesPlus is read-only.
+ * "Restore" and "Delete permanently" in the storage browser (DESIGN 5.12.5). Rows of {@code .FilesPlus/trash} are
+ * operation folders and get both on their ︙, long press and selection; inside one, the top ︙ gets both for the whole
+ * folder and the rows get "Restore" for themselves. Everything else under .FilesPlus is read-only.
  */
 public final class TrashUi {
     static final int RESTORE = 0x7e545231;
@@ -37,8 +37,18 @@ public final class TrashUi {
 
     private TrashUi() {}
 
-    /** The ops a menu acts on: a volume root and op ids, resolved when the item is pressed (may read files). */
-    public interface Target { String[] resolve() throws Exception; /* {root, opId, opId...} or null */ }
+    private interface Resolver { String[] resolve() throws Exception; }
+
+    /**
+     * What a menu acts on, resolved when the item is pressed (may read files): {root, op folder...}, or with
+     * {@code parts} {root, op folder, path below it...}, which can only be restored. Null when nothing is left.
+     */
+    public static final class Target {
+        final boolean parts;
+        private final Resolver resolver;
+        Target(boolean parts, Resolver resolver) { this.parts = parts; this.resolver = resolver; }
+        String[] resolve() throws Exception { return resolver.resolve(); }
+    }
 
     /** Factory of the app's own list-menu rows (the clipboard patch's {@code clipMenuRow}). */
     public interface RowFactory { Object row(String title, Runnable action); }
@@ -51,46 +61,90 @@ public final class TrashUi {
 
     // ---- what a menu refers to ----
 
-    /** A folder row's ︙ or long press: only an operation folder directly in a trash. */
-    public static Target folderRow(String path) {
-        if (!TrashHooks.installed() || path == null || !TrashHooks.isOpDir(path)) return null;
-        String[] op = TrashHooks.opOf(path);
-        return op == null ? null : () -> op;
+    /** A row's ︙ or long press: an operation folder of a trash, or a file or folder inside one. */
+    public static Target row(String path, boolean folder) {
+        if (!TrashHooks.installed() || path == null) return null;
+        if (TrashHooks.isOpDir(path)) {
+            String[] op = folder ? TrashHooks.opOf(path) : null;
+            return op == null ? null : new Target(false, () -> op);
+        }
+        String[] part = TrashHooks.partOf(path);
+        return part == null ? null : new Target(true, () -> part);
+    }
+
+    /** The local path of a selection entry (1 = a file with its path in 1 and URI in 9, 2 = a folder), or null. */
+    private static String pathOf(ProtoNode entry) {
+        if (entry.has(2)) return TrashHooks.localPath(entry.getMessage(2).getString(2));
+        if (!entry.has(1)) return null;
+        String path = TrashHooks.localPath(entry.getMessage(1).getString(1));
+        return path != null ? path : TrashHooks.localPath(entry.getMessage(1).getString(9));
     }
 
     /**
      * A storage selection (wire numbers of the app's selection proto: 1 = all of a folder, 2 = individual entries;
-     * an entry's 2 is a folder with its URI in 2). Only operation folders of one trash qualify.
+     * see {@link #pathOf} for an entry). Either operation folders of one trash, or things inside one of them.
      */
     public static Target selection(ProtoNode selection) {
         if (!TrashHooks.installed() || selection == null) return null;
         if (selection.has(1)) {
             ProtoNode all = selection.getMessage(1);
             String parent = all == null || !all.has(1) ? null : TrashHooks.localPath(all.getMessage(1).getString(2));
-            if (parent == null || !TrashHooks.isTrashRoot(parent)) return null;
+            String[] inside = parent == null ? null : TrashHooks.opOf(parent);
+            if (inside == null && (parent == null || !TrashHooks.isTrashRoot(parent))) return null;
             File root = TrashHooks.rootOf(parent);
             List<String> excluded = new ArrayList<>();
             for (ProtoNode entry : all.getMessages(2)) {
-                String path = entry.has(2) ? TrashHooks.localPath(entry.getMessage(2).getString(2)) : null;
+                String path = pathOf(entry);
                 if (path != null) excluded.add(new File(path).getName());
+                else if (inside != null) return null;           // never restore something that was deselected
             }
-            return () -> {
+            if (inside != null) {
+                return new Target(true, () -> {
+                    List<String> out = new ArrayList<>();
+                    Collections.addAll(out, inside);
+                    for (String name : TrashActions.FS.list(parent)) {
+                        String[] part = excluded.contains(name) ? null : TrashHooks.partOf(parent + "/" + name);
+                        if (part != null) out.add(part[2]);
+                    }
+                    return out.size() > 2 ? out.toArray(new String[0]) : null;
+                });
+            }
+            return new Target(false, () -> {
                 List<String> out = new ArrayList<>();
                 out.add(root.getPath());
                 for (TrashStore.Entry e : TrashStore.list(TrashActions.FS, root.getPath())) {
-                    if (!excluded.contains(e.opId)) out.add(e.opId);
+                    if (!excluded.contains(e.dirName)) out.add(e.dirName);
                 }
                 return out.size() > 1 ? out.toArray(new String[0]) : null;
-            };
+            });
         }
         ProtoNode list = selection.getMessage(2);
         if (list == null) return null;
+        List<String> parts = new ArrayList<>();
+        String[] holder = null;
+        for (ProtoNode entry : list.getMessages(1)) {
+            String path = pathOf(entry);
+            if (path == null) return null;
+            if (TrashHooks.isOpDir(path)) continue;
+            String[] op = TrashHooks.opOf(path);
+            if (op == null || (holder != null && !(holder[0].equals(op[0]) && holder[1].equals(op[1])))) return null;
+            holder = op;
+            String[] part = TrashHooks.partOf(path);
+            if (part != null) parts.add(part[2]);               // else the manifest: nothing to restore
+        }
+        if (holder != null) {
+            if (parts.isEmpty()) return null;
+            for (ProtoNode entry : list.getMessages(1)) if (TrashHooks.isOpDir(pathOf(entry))) return null;
+            parts.add(0, holder[0]);
+            parts.add(1, holder[1]);
+            String[] fixed = parts.toArray(new String[0]);
+            return new Target(true, () -> fixed);
+        }
         List<String> ids = new ArrayList<>();
         String root = null;
         for (ProtoNode entry : list.getMessages(1)) {
-            if (!entry.has(2)) return null;                     // a file: not an operation folder
-            String path = TrashHooks.localPath(entry.getMessage(2).getString(2));
-            if (path == null || !TrashHooks.isOpDir(path)) return null;
+            String path = entry.has(2) ? pathOf(entry) : null;  // a file is no operation folder
+            if (path == null) return null;
             String[] op = TrashHooks.opOf(path);
             if (op == null || (root != null && !root.equals(op[0]))) return null;
             root = op[0];
@@ -101,7 +155,7 @@ public final class TrashUi {
         out.add(root);
         out.addAll(ids);
         String[] fixed = out.toArray(new String[0]);
-        return () -> fixed;
+        return new Target(false, () -> fixed);
     }
 
     // ---- the top ︙ inside an operation folder ----
@@ -124,13 +178,15 @@ public final class TrashUi {
             String path = tag instanceof String ? (String) tag : null;
             String[] op = path == null ? null : TrashHooks.opOf(path);
             if (op == null) return;
-            add(menu, () -> op, false);
+            add(menu, new Target(false, () -> op), false);
+            MenuItem restore = menu.findItem(RESTORE);          // the rows below restore only themselves
+            if (restore != null) restore.setTitle(TrashText.restoreAll(ModKit.context()));
         } catch (Throwable t) { TrashHooks.hookError(t); }
     }
 
     // ---- adding the items ----
 
-    /** Adds both items to a native menu. {@code selection}: close the selection mode after the action. */
+    /** Adds the items to a native menu (parts: only "Restore"). {@code selection}: close the selection mode after the action. */
     public static void add(Menu menu, Target target, boolean selection) {
         removeItems(menu);
         if (target == null) return;
@@ -138,21 +194,23 @@ public final class TrashUi {
         menu.add(Menu.NONE, RESTORE, Menu.NONE, TrashText.restore(context))
                 .setOnMenuItemClickListener(item -> { act(target, true, selection); return true; })
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+        if (target.parts) return;
         menu.add(Menu.NONE, DELETE, Menu.NONE, TrashText.deletePermanently(context))
                 .setOnMenuItemClickListener(item -> { act(target, false, selection); return true; })
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
     }
 
-    /** Adds both rows to a list-form menu. */
+    /** Adds the rows to a list-form menu (parts: only "Restore"). */
     public static List<?> addRows(List<?> original, Target target, RowFactory factory) {
         if (target == null || original == null) return original;
         Context context = ModKit.context();
         List<Object> out = new ArrayList<>(original);
         Object restore = factory.row(TrashText.restore(context), () -> act(target, true, false));
-        Object delete = factory.row(TrashText.deletePermanently(context), () -> act(target, false, false));
         TrashHooks.ownRow(restore);
-        TrashHooks.ownRow(delete);
         out.add(restore);
+        if (target.parts) return out;
+        Object delete = factory.row(TrashText.deletePermanently(context), () -> act(target, false, false));
+        TrashHooks.ownRow(delete);
         out.add(delete);
         return out;
     }
@@ -169,7 +227,7 @@ public final class TrashUi {
                 String[] op = resolved;
                 TrashActions.main(() -> {
                     try {
-                        if (op == null || op.length < 2) {
+                        if (op == null || op.length < (target.parts ? 3 : 2)) {
                             Toast.makeText(app, TrashText.empty(app), Toast.LENGTH_SHORT).show();
                             return;
                         }
@@ -178,7 +236,10 @@ public final class TrashUi {
                         Collections.addAll(ids, op);
                         ids.remove(0);                          // op[0] is the volume root
                         if (selection) closeSelection(host);
-                        if (restore) {
+                        if (target.parts) {
+                            String folder = ids.remove(0);
+                            TrashActions.restoreParts(app, root, folder, ids, text -> toast(app, text));
+                        } else if (restore) {
                             TrashActions.restore(app, root, ids, text -> toast(app, text));
                         } else {
                             confirmDelete(host, root, ids);

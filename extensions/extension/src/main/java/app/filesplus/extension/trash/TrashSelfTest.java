@@ -88,6 +88,30 @@ final class TrashSelfTest {
             r.check("restore: op folders removed", !op1.exists() && !op2.exists());
             r.check("restore: toast text counts 2 and 1 renamed", text[0] != null && text[0].contains("2") && text[0].contains("1"));
 
+            // 2b. Readable name, one photo of a folder, then the rest into the same folder.
+            File original4 = new File(new File(work, "pics"), "Trip");
+            File op4 = op(trash, tag, 4, made);
+            File item4 = new File(op4, "Trip");
+            mkdir(item4);
+            write(new File(item4, "a.txt"), "a");
+            write(new File(item4, "b.txt"), "old b");
+            manifest(op4, original4, item4, true, now);
+            int named = TrashStore.tidyNames(TrashActions.FS, TrashActions.fresh(root,
+                    Collections.singletonList(op4.getName())), Collections.emptySet(), TrashActions::shortStamp);
+            TrashStore.Entry trip = TrashActions.fresh(root, Collections.singletonList(op4.getName())).get(0);
+            made.add(new File(trip.opDir));
+            r.check("names: readable, still found by its id", named == 1 && trip.problem == null
+                    && trip.dirName.startsWith("Trip (") && !op4.exists());
+            await(done -> TrashActions.restoreParts(app, root, trip.dirName, Collections.singletonList("Trip/a.txt"),
+                    value -> done.run()));
+            r.check("part: only that file is back", "a".equals(read(new File(original4, "a.txt")))
+                    && !new File(original4, "b.txt").exists() && new File(trip.itemPath, "b.txt").isFile());
+            write(new File(original4, "b.txt"), "new b");
+            await(done -> TrashActions.restore(app, root, Collections.singletonList(trip.dirName), value -> done.run()));
+            r.check("merge: the rest joins the same folder", "new b".equals(read(new File(original4, "b.txt")))
+                    && "old b".equals(read(new File(original4, "b (1).txt"))) && !new File(work, "pics/Trip (1)").exists());
+            r.check("merge: trash folder removed", !new File(trip.opDir).exists());
+
             // 3. Permanent delete keeps what arrived after the plan.
             File op3 = op(trash, tag, 3, made);
             File item3 = new File(op3, "Del");

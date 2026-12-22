@@ -10,8 +10,8 @@ import app.filesplus.extension.ModSettings;
 import app.filesplus.extension.browse.LocalFolders;
 import app.filesplus.extension.foldertabs.TabMove;
 import app.filesplus.extension.move.OperationJournal;
-import app.filesplus.extension.ops.Fs;
 import app.filesplus.extension.ops.LocalFs;
+import app.filesplus.extension.ops.TrashRestore;
 import app.filesplus.extension.ops.TrashStore;
 
 import java.io.File;
@@ -20,11 +20,16 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
@@ -34,6 +39,8 @@ import java.util.function.Consumer;
 public final class TrashActions {
     private static final String AREA = "trash";
     private static final long DAY = 24L * 60 * 60 * 1000;
+    private static final long TIDY_START_MS = 1_000;
+    private static final long TIDY_FINISH_MS = 10_000;
     static final LocalFs FS = new LocalFs();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService READER = Executors.newSingleThreadExecutor();
@@ -87,11 +94,13 @@ public final class TrashActions {
         return out;
     }
 
-    /** The current entries with these op ids on the volume, read again. Blocking. */
+    /** The current entries with these folder names or op ids on the volume, read again. Blocking. */
     static List<TrashStore.Entry> fresh(File root, List<String> opIds) throws IOException {
         List<TrashStore.Entry> out = new ArrayList<>();
-        for (TrashStore.Entry entry : TrashStore.list(FS, root.getPath())) {
-            if (opIds.contains(entry.opId)) out.add(entry);
+        List<TrashStore.Entry> all = TrashStore.list(FS, root.getPath());
+        for (String id : opIds) {
+            TrashStore.Entry entry = TrashStore.find(all, id);
+            if (entry != null && !out.contains(entry)) out.add(entry);
         }
         return out;
     }
@@ -105,7 +114,7 @@ public final class TrashActions {
         });
     }
 
-    /** What {@link #restoreNow} did: the op ids it restored, how many got a new name, how many failed. */
+    /** What a restore did: the op ids (or part paths) it brought back whole, how many got a new name, how many failed. */
     public static final class Restored {
         public final List<String> restored = new ArrayList<>();
         public int renamed;
@@ -122,14 +131,12 @@ public final class TrashActions {
                 try {
                     String problem = TrashStore.restoreProblem(entry, root.getPath());
                     if (problem != null) throw new IOException(problem);
-                    File original = new File(entry.originalPath);
-                    File parent = original.getParentFile();
-                    ensureFolders(root, parent);
-                    boolean clash = FS.lstat(original.getPath()) != null;
-                    TabMove.Result result = TabMove.restoreFromTrash(app, entry.itemPath, parent);
-                    if (result.moved != 1) throw new IOException("Restore did not move " + entry.itemPath);
+                    String parent = TrashRestore.originalFolder(entry, entry.itemPath);
+                    TrashRestore.Outcome outcome = back(app, root, Collections.singletonList(entry.itemPath), parent);
+                    count.renamed += outcome.renamed;
+                    // Only a complete return counts: the undo of a paste removes its copy when it does.
+                    if (outcome.gone.isEmpty()) throw new IOException("Restore left something of " + entry.itemPath);
                     count.restored.add(entry.opId);
-                    if (clash) count.renamed++;
                     try {
                         TrashStore.finishRestore(FS, entry);
                     } catch (Throwable t) {
@@ -148,20 +155,102 @@ public final class TrashActions {
         return count;
     }
 
-    /** Creates the missing folders from the volume root down to {@code folder}; stops at anything but a folder. */
-    private static void ensureFolders(File root, File folder) throws IOException {
-        String base = root.getPath();
-        String path = folder.getPath();
-        if (!path.equals(base) && !path.startsWith(base + "/")) throw new IOException("Outside the volume: " + folder);
-        String at = base;
-        for (String part : path.substring(base.length()).split("/")) {
-            if (part.isEmpty()) continue;
-            at = at + "/" + part;
-            Fs.Stat stat = FS.lstat(at);
-            if (stat == null) FS.mkdir(at);
-            else if (stat.type != Fs.Type.DIRECTORY) throw new IOException("Not a plain folder: " + at);
+    private static TrashRestore.Outcome back(Context app, File root, List<String> sources, String folder)
+            throws IOException {
+        TrashRestore.ensureFolders(FS, root.getPath(), folder);
+        return TrashRestore.back(FS, sources, folder,
+                (paths, to) -> TabMove.restoreFromTrash(app, paths, new File(to)));
+    }
+
+    /**
+     * Moves parts of one trashed item back; {@code parts} are paths below the operation folder. The rest stays in the
+     * trash. {@code done} gets the toast text on the main thread.
+     */
+    public static void restoreParts(Context app, File root, String op, List<String> parts, Consumer<String> done) {
+        TabMove.fileExecutor().execute(() -> {
+            Restored count = restorePartsNow(app, root, op, parts);
+            String text = TrashText.restored(app, count.restored.size(), count.renamed, count.failed);
+            main(() -> done.accept(text));
+        });
+    }
+
+    private static Restored restorePartsNow(Context app, File root, String op, List<String> parts) {
+        Restored count = new Restored();
+        try {
+            TrashStore.Entry entry = TrashStore.find(TrashStore.list(FS, root.getPath()), op);
+            if (entry == null) throw new IOException("No trash folder " + op);
+            Map<String, List<String>> byFolder = new LinkedHashMap<>();
+            for (String part : parts) {
+                String path = FS.child(entry.opDir, part);
+                String problem = TrashRestore.partProblem(entry, root.getPath(), path);
+                if (problem != null) throw new IOException(problem + ": " + path);
+                byFolder.computeIfAbsent(path.substring(0, path.lastIndexOf('/')), key -> new ArrayList<>()).add(path);
+            }
+            for (Map.Entry<String, List<String>> group : byFolder.entrySet()) {
+                List<String> sources = group.getValue();
+                String folder = TrashRestore.originalFolder(entry, sources.get(0));
+                try {
+                    TrashRestore.Outcome outcome = back(app, root, sources, folder);
+                    count.restored.addAll(outcome.gone);
+                    count.renamed += outcome.renamed;
+                    TrashRestore.prune(FS, entry, group.getKey());
+                    DiagLog.i(AREA, "Restored " + outcome.gone.size() + " of " + sources.size() + " from " + group.getKey()
+                            + " -> " + folder);
+                } catch (Throwable t) {
+                    DiagLog.e(AREA, "Cannot restore from " + group.getKey(), t);
+                    for (String source : sources) {
+                        if (!count.restored.contains(source) && FS.lstat(source) == null) count.restored.add(source);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "Cannot restore a part of " + op, t);
+        }
+        count.failed = parts.size() - count.restored.size();
+        return count;
+    }
+
+    /**
+     * Before the trash is shown: gives its folders readable names. Runs on the file thread, but a long paste may hold
+     * that one, so when it does not start within a second it is called off and the trash opens with the old names;
+     * it must not run later, under a visible list. Blocking: call it on the reader thread.
+     */
+    static void tidy(Context app, List<File> volumes) {
+        AtomicInteger state = new AtomicInteger();          // 0 waiting, 1 started, 2 called off
+        CountDownLatch finished = new CountDownLatch(1);
+        try {
+            TabMove.fileExecutor().execute(() -> {
+                if (!state.compareAndSet(0, 1)) return;
+                try {
+                    tidyNow(app, volumes);
+                } finally {
+                    finished.countDown();
+                }
+            });
+            if (finished.await(TIDY_START_MS, TimeUnit.MILLISECONDS)) return;
+            if (state.compareAndSet(0, 2)) DiagLog.i(AREA, "File thread busy: the trash opens with its old names");
+            else finished.await(TIDY_FINISH_MS, TimeUnit.MILLISECONDS);
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "Cannot name the trash folders", t);
         }
     }
+
+    static int tidyNow(Context app, List<File> volumes) {
+        int renamed = 0;
+        try {
+            Set<String> busy = OperationJournal.busyTrashIds(app);
+            for (File root : volumes) {
+                renamed += TrashStore.tidyNames(FS, TrashStore.list(FS, root.getPath()), busy, TrashActions::shortStamp);
+            }
+            if (renamed > 0) DiagLog.i(AREA, "Named " + renamed + " trash folder(s)");
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "Cannot name the trash folders", t);
+        }
+        return renamed;
+    }
+
+    /** No colon: not allowed in names on SD cards. */
+    static String shortStamp(long millis) { return new SimpleDateFormat("MM-dd HH.mm", Locale.ROOT).format(new Date(millis)); }
 
     /** A delete plan with the entries it was made from (their original paths go into the confirmation). */
     public static final class Planned {

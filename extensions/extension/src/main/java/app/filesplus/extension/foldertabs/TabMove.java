@@ -125,12 +125,13 @@ public final class TabMove {
     }
 
     /**
-     * Renames one item of the FilesPlus trash back into {@code destination} (DESIGN 5.12.5). The trash lives
-     * inside the protected {@code .FilesPlus} folder, so only this entry may move a folder out of it. Blocking:
+     * Renames items of the FilesPlus trash back into {@code destination} (DESIGN 5.12.5): trashed items, or things
+     * inside them. The trash lives inside the protected {@code .FilesPlus} folder, so only this entry may move a
+     * folder out of it. Blocking:
      * call it on {@link #fileExecutor()} only.
      */
-    public static Result restoreFromTrash(Context context, String trashed, File destination) {
-        return move(context, Collections.singletonList(trashed), destination, true);
+    public static Result restoreFromTrash(Context context, List<String> trashed, File destination) {
+        return move(context, trashed, destination, true);
     }
 
     private static Result move(Context context, List<String> sources, File destination, boolean fromTrash) {
@@ -294,13 +295,13 @@ public final class TabMove {
         return result;
     }
 
-    /** {@code <volume root>/.FilesPlus/trash/<opId>/<item>} exactly (same case as FolderTrash writes it). */
+    /** {@code <volume root>/.FilesPlus/trash/<op folder>/<item>} or below (same case as FolderTrash writes it). */
     private static boolean trashItem(File canonical, List<File> roots) {
-        File op = canonical.getParentFile();
-        File trash = op == null ? null : op.getParentFile();
-        File data = trash == null ? null : trash.getParentFile();
-        if (data == null || !"trash".equals(trash.getName()) || !".FilesPlus".equals(data.getName())) return false;
-        for (File root : roots) if (root.getAbsoluteFile().equals(data.getParentFile())) return true;
+        for (File root : roots) {
+            String trash = root.getAbsolutePath() + "/.FilesPlus/trash/";
+            if (canonical.getPath().startsWith(trash)
+                    && canonical.getPath().indexOf('/', trash.length()) > trash.length()) return true;
+        }
         return false;
     }
 

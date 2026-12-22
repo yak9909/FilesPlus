@@ -18,6 +18,7 @@ import app.filesplus.extension.ops.JournalPaste;
 import app.filesplus.extension.ops.LocalFs;
 import app.filesplus.extension.ops.Recovery;
 import app.filesplus.extension.ops.RoutedFs;
+import app.filesplus.extension.ops.TrashStore;
 import app.filesplus.extension.ops.VerifiedCopy;
 import app.filesplus.extension.smb.SmbPlaces;
 
@@ -121,15 +122,18 @@ public final class OperationJournal {
     }
 
     /**
-     * Trash folder ids that an unfinished journal item may still need (its source may sit in that folder, or
-     * recovery may still move it there). Call on the file executor. Throws when the journal cannot be read, so a
+     * Trash folders that an unfinished journal item may still need: the id of the one recovery may still move it to,
+     * and the name of the one its source sits in (a restore that was cut short). Call on the file executor. Throws when the journal cannot be read, so a
      * caller that deletes trash can stop instead of guessing.
      */
     public static Set<String> busyTrashIds(Context context) throws IOException {
         Set<String> busy = new HashSet<>();
         for (Journal.Job job : journal(context).read()) {
             for (Journal.Item item : job.items) {
-                if (!item.phase.terminal() || !job.finished()) busy.add(item.trashId);
+                if (item.phase.terminal() && job.finished()) continue;
+                busy.add(item.trashId);
+                String holder = TrashStore.opFolderOf(item.source);
+                if (holder != null) busy.add(holder);
             }
         }
         return busy;
