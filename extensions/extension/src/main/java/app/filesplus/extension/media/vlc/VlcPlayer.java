@@ -20,30 +20,34 @@ import org.videolan.libvlc.interfaces.IVLCVout;
 
 import java.io.IOException;
 import java.util.Locale;
-import java.util.concurrent.ExecutorService;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Plays one file with libVLC on the video page's SurfaceView. Everything public is for the main thread; opening the
- * file and stopping libVLC, which can wait for the file or the picture output, happen on one worker thread in order,
- * so that a new opening never meets the old one on the same Surface.
+ * file and stopping libVLC, which can wait for the file or the picture output, happen on one worker thread per view, in
+ * order: a new opening never meets the old one on the same Surface, and a stuck file holds up no other page.
  */
 final class VlcPlayer implements SurfaceHolder.Callback {
     private static final String TAG = "Vlc";
-    static final ExecutorService WORKER = worker();
+    /** Main thread only. */
+    private static final Map<SurfaceView, Executor> workers = new WeakHashMap<>();
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final VlcState state;
     private final SurfaceView view;
     private final String uri;
     private float volume = 1f;
+    private final Executor worker;
     private Session session;
 
-    private static ExecutorService worker() {
+    static Executor worker(String name) {
         ThreadPoolExecutor one = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
-                task -> new Thread(task, "FilesPlus-VLC"));
+                task -> new Thread(task, name));
         one.allowCoreThreadTimeOut(true);
         return one;
     }
@@ -52,6 +56,7 @@ final class VlcPlayer implements SurfaceHolder.Callback {
         this.state = new VlcState(host, SystemClock::elapsedRealtime);
         this.view = view;
         this.uri = uri;
+        this.worker = workers.computeIfAbsent(view, v -> worker("FilesPlus-VLC"));
     }
 
     void open(long positionMs, boolean play, float speed, float volume) {
@@ -62,7 +67,7 @@ final class VlcPlayer implements SurfaceHolder.Callback {
         view.getHolder().addCallback(this);
         state.begin(positionMs, play, speed);
         Context context = view.getContext().getApplicationContext();
-        WORKER.execute(() -> s.open(context));
+        worker.execute(() -> s.open(context));
     }
 
     void release() {
@@ -75,7 +80,7 @@ final class VlcPlayer implements SurfaceHolder.Callback {
             s.player.setEventListener(null);
             s.player.getVLCVout().detachViews();
         }
-        WORKER.execute(s::close);
+        worker.execute(s::close);
     }
 
     void play() {
@@ -168,11 +173,11 @@ final class VlcPlayer implements SurfaceHolder.Callback {
                 player.setMedia(media);
                 player.setEventListener(this::event);
                 IVLCVout output = player.getVLCVout();
+                started = true;
                 output.setVideoView(view);
                 Rect frame = view.getHolder().getSurfaceFrame();
                 if (frame.width() > 0 && frame.height() > 0) output.setWindowSize(frame.width(), frame.height());
                 output.attachViews();
-                started = true;
                 player.play();
             } catch (Throwable t) {
                 fail(t);
@@ -231,6 +236,9 @@ final class VlcPlayer implements SurfaceHolder.Callback {
             if (peeking) {
                 peeking = false;
                 volume();
+                // Its Playing event may have come and gone.
+                if (state.speed() != 1f) player.setRate(state.speed());
+                state.playing();
             }
             player.play();
         }

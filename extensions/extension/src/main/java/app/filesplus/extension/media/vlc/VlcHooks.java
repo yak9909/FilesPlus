@@ -44,9 +44,13 @@ public final class VlcHooks {
         }
     }
 
-    /** Media3's error code; the page's own error callback follows within the same call. */
+    /** Media3's error code. The page's own callback follows within the same call, or after some more attempts. */
     public static void onPlayerError(int code) {
         lastError = code;
+        for (WeakReference<VlcVideoBridge> ref : bridges) {
+            VlcVideoBridge bridge = ref.get();
+            if (bridge != null) bridge.onAttemptFailed(code);
+        }
     }
 
     /** True when the page must not hear of the error because libVLC takes over. */

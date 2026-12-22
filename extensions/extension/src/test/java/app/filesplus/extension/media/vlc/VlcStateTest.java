@@ -54,11 +54,17 @@ public final class VlcStateTest {
         s.wantPlay(false);
         s.paused();
         check("states " + page.log, page.log.toString().equals(
-                "[state 1, ready 60000 3840x2160, state 2, state 1, state 2, state 3]"));
+                "[ready 60000 3840x2160, state 2, state 3]"));
         page.log.clear();
         s.begin(0, false, 1f);
         s.paused();
-        check("opened paused " + page.log, page.log.toString().equals("[state 1, state 3]"));
+        check("opened paused " + page.log, page.log.toString().equals("[state 3]"));
+        page.log.clear();
+        s.buffering(10);
+        s.wantPlay(true);
+        check("filling keeps the page's state " + page.log, page.log.isEmpty());
+        s.buffering(100);
+        check("until it is done " + page.log, page.log.toString().equals("[state 2]"));
     }
 
     private static void positionAdvancesWithSpeed() {
@@ -146,7 +152,22 @@ public final class VlcStateTest {
         s.length(900);
         s.length(1000);
         s.size(100, 50);
-        check("ready once " + page.log, page.log.toString().equals("[state 1, ready 900 100x50]"));
+        check("ready once " + page.log, page.log.toString().equals("[ready 900 100x50]"));
+        page.log.clear();
+        s.failed(new Exception("a"));
+        s.begin(0, true, 1f);
+        s.size(100, 50);
+        check("ready again after an error " + page.log, page.log.toString().equals("[error, ready 1000 100x50]"));
+        Page endless = new Page();
+        VlcState t = new VlcState(endless, () -> now);
+        t.begin(0, true, 1f);
+        t.size(100, 50);
+        t.playing();
+        t.time(100);
+        check("waits a moment for the length " + endless.log, endless.log.toString().equals("[state 2]"));
+        t.time(700);
+        t.time(900);
+        check("then goes without " + endless.log, endless.log.toString().equals("[state 2, ready 0 100x50]"));
     }
 
     private static void switchRule() {

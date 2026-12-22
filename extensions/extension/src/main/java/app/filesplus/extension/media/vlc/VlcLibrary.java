@@ -9,20 +9,28 @@ import org.videolan.libvlc.LibVLC;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executor;
 
 /** The one libVLC instance of the process; its native libraries are added to the app by the patch. */
 public final class VlcLibrary {
     private static final String TAG = "Vlc";
-    private static Boolean available;
-    private static String problem = "";
+    /** Loading the libraries takes a moment; the main thread leaves it to this one. */
+    static final Executor LOADER = VlcPlayer.worker("FilesPlus-VLC-load");
+    /** Null until it was tried. */
+    private static volatile Boolean available;
+    private static volatile String problem = "";
     private static LibVLC instance;
 
     private VlcLibrary() {}
 
-    /** Loads the native libraries on the first call. False when the patch is off or they cannot be loaded. */
-    public static synchronized boolean available() {
+    /** Loads the native libraries on the first call: not for the main thread. False when they cannot be loaded. */
+    static synchronized boolean available() {
         if (available == null) {
             try {
+                // First by ourselves: LibVLC ends the process when one of them is missing.
+                System.loadLibrary("c++_shared");
+                System.loadLibrary("vlc");
+                System.loadLibrary("vlcjni");
                 LibVLC.loadLibraries();
                 available = true;
                 DiagLog.i(TAG, "Loaded libVLC " + LibVLC.version() + " (" + (Process.is64Bit() ? "64" : "32") + "-bit)");
@@ -34,6 +42,9 @@ public final class VlcLibrary {
         }
         return available;
     }
+
+    /** True when it is known by now that libVLC cannot be used. */
+    static boolean unavailable() { return Boolean.FALSE.equals(available); }
 
     /** Creating it reads the plugin list and takes a while: never call this on the main thread. */
     static synchronized LibVLC get(Context context) {
@@ -57,7 +68,8 @@ public final class VlcLibrary {
     }
 
     /** One line for the diagnostics page; does not load anything. */
-    public static synchronized String summary() {
-        return available == null ? "not loaded yet" : available ? "loaded" : "failed: " + problem;
+    public static String summary() {
+        Boolean known = available;
+        return known == null ? "not loaded yet" : known ? "loaded" : "failed: " + problem;
     }
 }

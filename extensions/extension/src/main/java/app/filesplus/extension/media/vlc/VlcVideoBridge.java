@@ -2,6 +2,7 @@ package app.filesplus.extension.media.vlc;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.SurfaceView;
 import android.view.View;
 
@@ -14,6 +15,7 @@ import app.filesplus.extension.ModSettings;
  */
 public final class VlcVideoBridge implements VlcState.Host {
     private static final long MS = 1_000_000L;
+    private static final long ATTEMPTS_MS = 10_000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final SurfaceView view;
@@ -27,7 +29,14 @@ public final class VlcVideoBridge implements VlcState.Host {
     private boolean switching;
     /** libVLC could not play what the app's player can, however badly: stay with that one. */
     private boolean gaveUp;
-    private boolean bySize;
+    /** The app's player had not failed: it takes over again when libVLC does. */
+    private boolean canGoBack;
+    /** The page has not been told of the app's player's error, because libVLC was to take over. */
+    private boolean errorHeld;
+    private int openings;
+    /** Where the app's player first failed (ns, -1: nowhere), and when it last did. */
+    private long failedAt = -1;
+    private long failedTime;
     private boolean wantPlay;
     private float volume = 1f;
 
@@ -57,9 +66,13 @@ public final class VlcVideoBridge implements VlcState.Host {
 
     public void prepare() {
         open = true;
+        openings++;
+        errorHeld = false;
+        failedAt = -1;
         wantPlay = false;
         try {
-            if (vlc == null && !gaveUp && VlcSwitch.fromStart(ModSettings.mediaEngine()) && VlcLibrary.available()) {
+            if (vlc == null && !gaveUp && VlcSwitch.fromStart(ModSettings.mediaEngine()) && !VlcLibrary.unavailable()) {
+                canGoBack = true;
                 VlcHooks.engine("libVLC (always)");
                 vlc = new VlcPlayer(this, view, uri);
             }
@@ -85,17 +98,20 @@ public final class VlcVideoBridge implements VlcState.Host {
 
     public void pauseAt(long nanos) {
         wantPlay = false;
+        failedAt = -1;
         if (vlc == null) originalPauseAt(original, nanos);
         else try { vlc.pause(); vlc.seekTo(nanos / MS); seekDone(callback); } catch (Throwable t) { VlcHooks.hookError(t); }
     }
 
     public void playAt(long nanos) {
         wantPlay = true;
+        failedAt = -1;
         if (vlc == null) originalPlayAt(original, nanos);
         else try { vlc.seekTo(nanos / MS); vlc.play(); seekDone(callback); } catch (Throwable t) { VlcHooks.hookError(t); }
     }
 
     public void seek(long nanos) {
+        failedAt = -1;
         if (vlc == null) originalSeek(original, nanos);
         else try { vlc.seekTo(nanos / MS); seekDone(callback); } catch (Throwable t) { VlcHooks.hookError(t); }
     }
@@ -121,34 +137,49 @@ public final class VlcVideoBridge implements VlcState.Host {
     // ---- switching ----
 
     void onOriginalSize(int width, int height) {
-        if (vlc != null || !mayTakeOver() || !VlcSwitch.onSize(ModSettings.mediaEngine(), width, height)) return;
-        bySize = true;
-        switching = true;
-        // Loading libVLC takes a moment: the app's player goes on until it is there.
-        VlcPlayer.WORKER.execute(() -> {
-            boolean available = VlcLibrary.available();
-            main.post(() -> { if (available) takeOver(width + "x" + height); else switching = false; });
-        });
+        if (!mayTakeOver() || !VlcSwitch.onSize(ModSettings.mediaEngine(), width, height)) return;
+        canGoBack = true;
+        takeOverWhenLoaded(width + "x" + height);
+    }
+
+    /** The app's player tries again up to five times, each time a second further on: remember where it began. */
+    void onAttemptFailed(int code) {
+        if (vlc != null || !open || !VlcSwitch.onError(ModSettings.mediaEngine(), code)) return;
+        long now = SystemClock.elapsedRealtime();
+        if (failedAt < 0 || now - failedTime > ATTEMPTS_MS) failedAt = originalPosition(original);
+        failedTime = now;
     }
 
     boolean onOriginalError(int code) {
         if (vlc != null || !VlcSwitch.onError(ModSettings.mediaEngine(), code)) return false;
-        if (switching) return true;
-        if (!mayTakeOver() || !VlcLibrary.available()) return false;
-        bySize = false;
-        switching = true;
-        // Not now: the app's player is in the middle of telling its listeners.
-        main.post(() -> takeOver("error " + code));
+        if (!switching && (!mayTakeOver() || VlcLibrary.unavailable())) return false;
+        errorHeld = true;
+        canGoBack = false;
+        if (!switching) takeOverWhenLoaded("error " + code);
         return true;
     }
 
-    private boolean mayTakeOver() { return open && !switching && !gaveUp; }
+    private boolean mayTakeOver() { return vlc == null && open && !switching && !gaveUp; }
+
+    /** Loading libVLC takes a moment: the app's player goes on until it is there. */
+    private void takeOverWhenLoaded(String reason) {
+        switching = true;
+        int opening = openings;
+        VlcLibrary.LOADER.execute(() -> {
+            boolean available = VlcLibrary.available();
+            main.post(() -> {
+                if (!switching || !open || opening != openings) return;
+                switching = false;
+                if (available) takeOver(reason);
+                else if (errorHeld) onError(null);
+            });
+        });
+    }
 
     private void takeOver(String reason) {
-        if (!switching || !open || vlc != null) return;
-        switching = false;
         try {
-            long at = originalPosition(original) / MS;
+            boolean attempts = failedAt >= 0 && SystemClock.elapsedRealtime() - failedTime <= ATTEMPTS_MS;
+            long at = (attempts ? failedAt : originalPosition(original)) / MS;
             float speed = originalSpeed(original);
             originalRelease(original);
             freshSurface();
@@ -183,11 +214,12 @@ public final class VlcVideoBridge implements VlcState.Host {
 
     @Override public void onError(Throwable error) {
         try {
-            if (bySize && open && !gaveUp) {
+            if (canGoBack && open && !gaveUp) {
                 gaveUp = true;
                 long at = vlc == null ? 0 : vlc.positionMs() * MS;
                 float speed = vlc == null ? 1f : vlc.speed();
                 vlc = null;
+                freshSurface();
                 VlcHooks.engine("original player again (libVLC failed)");
                 originalPrepare(original);
                 originalSetSpeed(original, speed);

@@ -14,7 +14,6 @@ final class VlcState {
         void onError(Throwable t);
     }
 
-    static final int BUFFERING = 1;
     static final int PLAYING = 2;
     static final int PAUSED = 3;
     static final int ENDED = 4;
@@ -24,6 +23,8 @@ final class VlcState {
     /** A seek has landed when the reported time is this close to its target. */
     private static final long SEEK_NEAR_MS = 1_500;
     static final long SEEK_PATIENCE_MS = 5_000;
+    /** Playing for this long without a length: the file has none. */
+    private static final long LENGTH_PATIENCE_MS = 500;
 
     private final Host host;
     private final LongSupplier clock;
@@ -55,10 +56,10 @@ final class VlcState {
         running = false;
         filling = false;
         ended = false;
+        if (failed) ready = false; // the page has turned its controls off
         failed = false;
         reported = 0;
         aim(startMs);
-        report(BUFFERING);
     }
 
     /** True when the file has to be opened again, at {@link #resumeMs()}: libVLC is done with an ended one. */
@@ -108,13 +109,13 @@ final class VlcState {
 
     void length(long ms) {
         if (ms > 0) duration = ms;
-        announce();
+        announce(false);
     }
 
     void size(int width, int height) {
         this.width = width;
         this.height = height;
-        announce();
+        announce(false);
     }
 
     void time(long ms) {
@@ -124,6 +125,7 @@ final class VlcState {
         target = -1;
         time = ms;
         timeAt = now;
+        if (!ready && duration <= 0 && ms >= LENGTH_PATIENCE_MS) announce(true);
     }
 
     void playing() {
@@ -169,15 +171,20 @@ final class VlcState {
         return Math.max(0, duration > 0 ? Math.min(ms, duration) : ms);
     }
 
-    private void announce() {
-        if (ready || duration <= 0 || width <= 0 || height <= 0) return;
+    private void announce(boolean withoutLength) {
+        if (ready || duration <= 0 && !withoutLength || width <= 0 || height <= 0) return;
         ready = true;
         host.onReady(duration, width, height);
     }
 
+    /**
+     * Like the app's player, says nothing while it is still loading: the page keeps the state it had, by which it
+     * knows after coming back whether the video was paused.
+     */
     private void report() {
-        if (ended) return;
-        report(!running ? BUFFERING : !wantPlay ? PAUSED : filling ? BUFFERING : PLAYING);
+        if (ended || !running) return;
+        if (!wantPlay) report(PAUSED);
+        else if (!filling) report(PLAYING);
     }
 
     private void report(int state) {
