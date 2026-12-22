@@ -1,3 +1,15 @@
+## [1.0.0-dev.47](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.46...v1.0.0-dev.47) (2026-12-22)
+
+### ✨ New Features
+
+* Paste and send files from the device to SMB folders ([92276c9](https://github.com/yak9909/FilesPlus/commit/92276c9d1a9b62c44ab5f09caf4a69e6986ec03b))
+
+### 🐛 Bug Fixes
+
+* Close a paste record when the server goes away before the first copy ([d4cb890](https://github.com/yak9909/FilesPlus/commit/d4cb890d86dcaa07aed8e7aa1914399dbbd442b5))
+* Keep server copies that changed before the paste ended when undoing ([e8f3937](https://github.com/yak9909/FilesPlus/commit/e8f3937e88a9a401cf98b7a3166e26e463370131))
+* Keep the recovery notice quiet while a server is off ([ee2acec](https://github.com/yak9909/FilesPlus/commit/ee2acec7a786d220490428b9f47871747d66ba35))
+
 ## [1.0.0-dev.46](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.45...v1.0.0-dev.46) (2026-12-16)
 
 ### ✨ New Features
