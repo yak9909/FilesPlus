@@ -10,6 +10,7 @@ final class VlcSwitch {
 
     /** The device's software decoders advertise up to 2048 per side, and play such videos smoothly. */
     private static final int MAX_SIDE = 2048;
+    private static final long SAME_PLACE_MS = 3_000;
 
     private VlcSwitch() {}
 
@@ -23,6 +24,11 @@ final class VlcSwitch {
 
     static boolean onSize(String mode, int width, int height) {
         return AUTO.equals(mode) && Math.max(width, height) > MAX_SIDE;
+    }
+
+    /** After losing a file on the network: not again when it was lost at this place before (a damaged file). */
+    static boolean worthRetry(long atMs, long lostAtMs) {
+        return lostAtMs < 0 || Math.abs(atMs - lostAtMs) > SAME_PLACE_MS;
     }
 
     /** Media3's codes for a container or a codec it cannot handle; a read error would fail in libVLC as well. */

@@ -25,6 +25,8 @@ final class VlcState {
     static final long SEEK_PATIENCE_MS = 5_000;
     /** Playing for this long without a length: the file has none. */
     private static final long LENGTH_PATIENCE_MS = 500;
+    /** An end this far before the length is not the end of the video. */
+    private static final long CUT_MS = 5_000;
 
     private final Host host;
     private final LongSupplier clock;
@@ -153,6 +155,9 @@ final class VlcState {
         if (duration > 0) time = duration;
         report(ENDED);
     }
+
+    /** libVLC takes a file it can no longer read for one that has ended: ask before {@link #ended()}. */
+    boolean cutShort() { return duration > 0 && resumeMs() < duration - CUT_MS; }
 
     void failed(Throwable t) {
         if (failed) return;

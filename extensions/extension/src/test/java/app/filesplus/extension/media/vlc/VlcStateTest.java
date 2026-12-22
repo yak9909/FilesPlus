@@ -16,9 +16,11 @@ public final class VlcStateTest {
         staleSeekIsGivenUp();
         endedThenPlay();
         endedThenSeek();
+        cutShort();
         failsOnce();
         readyOnce();
         switchRule();
+        retryRule();
         System.out.println(checks + " checks, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -168,6 +170,32 @@ public final class VlcStateTest {
         t.time(700);
         t.time(900);
         check("then goes without " + endless.log, endless.log.toString().equals("[state 2, ready 0 100x50]"));
+    }
+
+    private static void cutShort() {
+        Page page = new Page();
+        VlcState s = playing(page);
+        s.time(11_000);
+        check("ending at 11 of 60 s is a cut", s.cutShort());
+        s.failed(new Exception("cut"));
+        check("the position stays where it was cut", s.positionMs() == 11_000 && page.log.toString().equals("[error]"));
+        s = playing(new Page());
+        s.time(57_000);
+        check("ending near the end is not", !s.cutShort());
+        s.seek(20_000);
+        check("a seek that never landed is a cut", s.cutShort());
+        s.seek(59_000);
+        check("a seek to the end is not", !s.cutShort());
+        s = new VlcState(new Page(), () -> now);
+        s.begin(0, true, 1f);
+        s.time(11_000);
+        check("without a length nobody knows", !s.cutShort());
+    }
+
+    private static void retryRule() {
+        check("the first cut", VlcSwitch.worthRetry(11_000, -1));
+        check("cut at the same place again", !VlcSwitch.worthRetry(11_000, 11_000) && !VlcSwitch.worthRetry(12_500, 11_000));
+        check("cut elsewhere", VlcSwitch.worthRetry(20_000, 11_000) && VlcSwitch.worthRetry(3_000, 11_000));
     }
 
     private static void switchRule() {

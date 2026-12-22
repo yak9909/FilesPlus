@@ -31,6 +31,8 @@ public final class VlcVideoBridge implements VlcState.Host {
     private boolean gaveUp;
     /** The app's player had not failed: it takes over again when libVLC does. */
     private boolean canGoBack;
+    /** Where libVLC last lost a file on the network (ms, -1: nowhere). */
+    private long lostAt = -1;
     /** The page has not been told of the app's player's error, because libVLC was to take over. */
     private boolean errorHeld;
     private int openings;
@@ -69,6 +71,7 @@ public final class VlcVideoBridge implements VlcState.Host {
         openings++;
         errorHeld = false;
         failedAt = -1;
+        lostAt = -1;
         wantPlay = false;
         try {
             if (vlc == null && !gaveUp && VlcSwitch.fromStart(ModSettings.mediaEngine()) && !VlcLibrary.unavailable()) {
@@ -215,8 +218,10 @@ public final class VlcVideoBridge implements VlcState.Host {
     @Override public void onError(Throwable error) {
         try {
             if (canGoBack && open && !gaveUp) {
-                gaveUp = true;
                 long at = vlc == null ? 0 : vlc.positionMs() * MS;
+                // A lost connection says nothing about libVLC: it may take over again once the file can be read.
+                gaveUp = vlc == null || !vlc.lostFile() || !VlcSwitch.worthRetry(at / MS, lostAt);
+                lostAt = at / MS;
                 float speed = vlc == null ? 1f : vlc.speed();
                 vlc = null;
                 freshSurface();
