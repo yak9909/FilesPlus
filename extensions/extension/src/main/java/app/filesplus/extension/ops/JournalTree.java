@@ -58,6 +58,23 @@ final class JournalTree {
         return true;
     }
 
+    /** The same entries with the same types and file sizes, without reading any content. */
+    static boolean sameShape(Fs fs, String path, Map<String, Fs.Stat> planned, Fs.Stat root) throws IOException {
+        Map<String, Fs.Stat> current;
+        try {
+            current = snapshot(fs, path, planned.size(), true, root);
+        } catch (VerifiedCopy.Failed | Fs.SourceChanged e) {
+            return false;
+        }
+        if (!planned.keySet().equals(current.keySet())) return false;
+        for (Map.Entry<String, Fs.Stat> entry : planned.entrySet()) {
+            Fs.Stat now = current.get(entry.getKey());
+            if (now.type != entry.getValue().type
+                    || (now.type == Fs.Type.FILE && now.size != entry.getValue().size)) return false;
+        }
+        return true;
+    }
+
     static boolean sameContent(Fs fs, String path, Map<String, Fs.Stat> planned, Map<String, String> hashes)
             throws IOException {
         Fs.Stat current = fs.lstat(path);

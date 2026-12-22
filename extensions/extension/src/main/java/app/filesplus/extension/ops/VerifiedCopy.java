@@ -143,7 +143,7 @@ public final class VerifiedCopy {
             } catch (IOException e) {
                 reason = reason(e);
                 observer.log(reason + " on attempt " + (attempt + 1) + " for " + source, e);
-                if (!retryable(reason)) break;
+                if (!retryable(reason) || e instanceof Fs.Uncertain) break;
             }
         }
         job.finish(reason, observer);
@@ -313,6 +313,10 @@ public final class VerifiedCopy {
 
     private static String publish(Fs fs, String folder, String name, boolean removable, String part,
                                   Fs.Stat verified, Cancellation cancellation, Observer observer) throws IOException {
+        if (fs.exclusiveRename(folder)) {
+            return fs.child(folder, publishExclusive(fs, folder, name, false, removable, part, verified,
+                    cancellation, observer));
+        }
         Set<String> existing = names(fs, folder);
         for (int n = 0; n < MAX_NAME_ATTEMPTS; n++) {
             String candidate = candidate(name, false, n);
@@ -352,6 +356,68 @@ public final class VerifiedCopy {
             }
         }
         throw new Failed(Reason.IO);
+    }
+
+    /** Publishes by a rename that fails when the name is taken. Returns the name that was free. */
+    static String publishExclusive(Fs fs, String folder, String name, boolean directory, boolean removable,
+                                   String part, Fs.Stat staged, Cancellation cancellation, Observer observer)
+            throws IOException {
+        Set<String> existing = names(fs, folder);
+        for (int n = 0; n < MAX_NAME_ATTEMPTS; n++) {
+            String candidate = candidate(name, directory, n);
+            checkName(candidate, removable);
+            if (existing.contains(candidate)) continue;
+            checkCancelled(cancellation);
+            String target = fs.child(folder, candidate);
+            observer.reserved(target);
+            boolean settled = false;
+            try {
+                renameExclusive(fs, part, target, staged);
+                syncDirectory(fs, folder, observer);
+                observer.published(target);
+                return candidate;
+            } catch (FileAlreadyExistsException e) {
+                settled = true;
+            } catch (Fs.Uncertain e) {
+                throw e;
+            } catch (IOException e) {
+                settled = true;
+                throw e;
+            } finally {
+                if (settled) observer.reservationSettled(target);
+                observer.reservationDone(target);
+            }
+        }
+        throw new Failed(Reason.IO, "No free name for " + name);
+    }
+
+    /**
+     * Returns only when the staged entry is at {@code target}. {@link Fs.Uncertain} means that it may or may not be;
+     * any other exception means that it is still at {@code part}.
+     */
+    static void renameExclusive(Fs fs, String part, String target, Fs.Stat staged) throws IOException {
+        Fs.Stat before = fs.lstat(part);
+        if (!staged.sameFile(before) || (staged.type == Fs.Type.FILE && staged.size != before.size)) {
+            throw new Failed(Reason.IO, "Temporary entry changed: " + part);
+        }
+        try {
+            fs.renameNoReplace(part, target);
+        } catch (FileAlreadyExistsException e) {
+            throw e;
+        } catch (IOException e) {
+            // The reply can be lost after the server renamed the entry: the two names tell what happened.
+            boolean moved;
+            try {
+                if (fs.lstat(part) != null) throw e;
+                moved = staged.sameFile(fs.lstat(target));
+            } catch (IOException again) {
+                if (again == e) throw e;
+                Fs.Uncertain unknown = new Fs.Uncertain(target, e);
+                unknown.addSuppressed(again);
+                throw unknown;
+            }
+            if (!moved) throw new Fs.Uncertain(target, e);
+        }
     }
 
     static boolean hasCaseClash(Fs fs, String folder, String name) throws IOException {

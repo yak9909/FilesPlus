@@ -19,7 +19,7 @@ import java.util.TreeMap;
 /** Fault injection through the same Fs mutations and journal callbacks as the paste engine. */
 public final class JournalRecoverySelfTest {
     private static final long NOW = 1_793_000_000_000L;
-    private static final long SEED = 0x5f11e5L;
+    private static final long SEED = Long.getLong("seed", 0x5f11e5L);
     private static final String LOG = "/app/journal";
     private static final byte[] PAYLOAD = {14, 71, -11, 0, 71, 23};
     private static final String SOURCE = "/primary/from/entry";
@@ -59,6 +59,11 @@ public final class JournalRecoverySelfTest {
         final List<String> removed = new ArrayList<>();
         /** Fails the rename of this exact path into the trash while set. */
         String failTrashOf;
+        /** Someone else's empty entry takes this name right before the exclusive rename to it. */
+        String intrudeAt;
+        /** The next exclusive rename takes effect, but its reply is lost; true also cuts the server off. */
+        Boolean loseReply;
+        boolean offline;
 
         private static String name(String path) { return path.replace('\\', '/'); }
         private static String parent(String path) { return path.substring(0, path.lastIndexOf('/')); }
@@ -84,6 +89,14 @@ public final class JournalRecoverySelfTest {
             crashAt = 0;
             dead = false;
             failTrashOf = null;
+            loseReply = null;
+            offline = false;
+        }
+
+        private static boolean remote(String path) { return path.startsWith("smb://"); }
+
+        private void online(String path) throws IOException {
+            if (offline && remote(path)) throw new IOException("injected disconnect");
         }
 
         /** The volume comes back with new inode and device numbers, like a re-inserted SD card. */
@@ -99,7 +112,7 @@ public final class JournalRecoverySelfTest {
         }
 
         void seed(String path, Type type, byte[] data) {
-            Node node = new Node(type, nodes.size() + 1, path.startsWith("/sd") ? 2 : 1, NOW - 20_000);
+            Node node = new Node(type, nodes.size() + 1, path.startsWith("/sd") ? 2 : remote(path) ? 3 : 1, NOW - 20_000);
             node.data = data.clone();
             nodes.put(path, node);
         }
@@ -143,6 +156,7 @@ public final class JournalRecoverySelfTest {
 
         @Override public Stat lstat(String path) throws IOException {
             call(false);
+            online(path);
             Node node = nodes.get(name(path));
             return node == null ? null : node.stat();
         }
@@ -243,6 +257,7 @@ public final class JournalRecoverySelfTest {
             call(false);
             from = name(from);
             to = name(to);
+            require(!remote(to), "A replacing rename on the server: " + to);
             Node original = nodes.get(from);
             if (original == null) throw new IOException("Missing source: " + from);
             if (from.equals(failTrashOf) && to.contains("/.FilesPlus/trash/")) throw new IOException("injected trash EIO");
@@ -256,6 +271,30 @@ public final class JournalRecoverySelfTest {
             }
             nodes.putAll(moved);
             effect("rename " + from + " to", to);
+        }
+
+        @Override public boolean exclusiveRename(String folder) { return remote(folder); }
+
+        @Override public void renameNoReplace(String from, String to) throws IOException {
+            call(false);
+            require(remote(from) && remote(to), "An exclusive rename off the server: " + to);
+            if (to.equals(intrudeAt)) {
+                intrudeAt = null;
+                seed(to, nodes.get(from).type, new byte[0]);
+            }
+            if (nodes.containsKey(to)) throw new FileAlreadyExistsException(to);
+            if (!nodes.containsKey(from)) throw new IOException("Missing source: " + from);
+            for (String path : new ArrayList<>(nodes.keySet())) {
+                if (path.equals(from) || path.startsWith(from + "/")) {
+                    nodes.put(to + path.substring(from.length()), nodes.remove(path));
+                }
+            }
+            effect("renameNoReplace " + from + " to", to);
+            if (loseReply != null) {
+                offline = loseReply;
+                loseReply = null;
+                throw new IOException("injected lost reply");
+            }
         }
 
         @Override public void syncDirectory(String folder) throws IOException {
@@ -303,6 +342,7 @@ public final class JournalRecoverySelfTest {
         final boolean clash;
         final boolean trashFails;
         final boolean remount;
+        boolean intruder;
         boolean mounted = true;
         int scans;
         int limit = 51;
@@ -319,7 +359,7 @@ public final class JournalRecoverySelfTest {
             source = sourceVolume + "/from/entry";
             destination = volume + "/to";
             for (String dir : new String[]{"/", "/app", "/primary", "/primary/from", "/sd", "/sd/from",
-                    "/primary/to", "/sd/to"}) {
+                    "/primary/to", "/sd/to", SHARE, SHARE + "/to"}) {
                 fs.seed(dir, Fs.Type.DIRECTORY, new byte[0]);
             }
             if (folder) {
@@ -338,7 +378,7 @@ public final class JournalRecoverySelfTest {
 
         Journal.Job begin(Journal journal) throws IOException {
             return journal.begin(kind == Journal.PathKind.COPY ? "COPY" : "CUT", destination, volume,
-                    volume.equals("/sd"), fs.lstat(destination), Collections.singletonList(new Journal.Source(
+                    !volume.equals("/primary"), fs.lstat(destination), Collections.singletonList(new Journal.Source(
                             source, sourceVolume, sourceVolume.equals("/sd"), kind, fs, fs.lstat(source), limit)));
         }
 
@@ -366,6 +406,7 @@ public final class JournalRecoverySelfTest {
         void afterCrash() {
             fs.resetFaults();
             if (remount) fs.remount("/sd");
+            if (remount) fs.remount(SHARE);
         }
 
         @Override public boolean mounted(String root) { return mounted || !volume.equals(root); }
@@ -378,7 +419,7 @@ public final class JournalRecoverySelfTest {
         @Override public void checkSourceParent(Journal.Item item) {}
         @Override public boolean mounted(Journal.Item item) { return mounted; }
 
-        String target() { return destination + "/" + (clash ? VerifiedCopy.candidate("entry", folder, 1) : "entry"); }
+        String target() { return destination + "/" + (clash || intruder ? VerifiedCopy.candidate("entry", folder, 1) : "entry"); }
 
         boolean complete(String path) {
             Node node = fs.nodes.get(path);
@@ -399,6 +440,9 @@ public final class JournalRecoverySelfTest {
             require(kind != Journal.PathKind.COPY || complete(source), "A copy changed its source");
             require(!fs.nodes.containsKey(target) || complete(target), "Incomplete final entry or placeholder");
             require(Arrays.equals(fs.nodes.get(destination + "/unrelated").data, PAYLOAD), "Changed unrelated entry");
+            Node other = fs.nodes.get(destination + "/entry");
+            require(!intruder || fs.intrudeAt != null || (other != null && other.data.length == 0),
+                    "Removed or changed someone else's empty entry");
             require(!clash || Arrays.equals(fs.nodes.get(destination + "/entry").data, CLASH), "Changed clashing entry");
             for (String path : fs.nodes.keySet()) {
                 require(!path.contains(".part") && !path.endsWith("manifest.json.tmp"), "Left temporary entry: " + path);
@@ -430,7 +474,8 @@ public final class JournalRecoverySelfTest {
                             exact.add(opDir + "/entry");
                             exact.add(opDir + "/manifest.json.tmp");
                         }
-                    } else if ("STATE".equals(record.get("kind")) && record.get("name") != null) {
+                    } else if ("STATE".equals(record.get("kind")) && record.get("name") != null
+                            && !FaultFs.remote(destination)) {
                         exact.add(destination + "/" + record.get("name"));
                     }
                 }
@@ -448,7 +493,14 @@ public final class JournalRecoverySelfTest {
         if (!condition) throw new AssertionError(message);
     }
 
-    private static final int SCENARIOS = 20;
+    private static final String SHARE = "smb://c/share";
+    private static final int SCENARIOS = 28;
+
+    private static Scenario intruded(Scenario work) {
+        work.intruder = true;
+        work.fs.intrudeAt = work.destination + "/entry";
+        return work;
+    }
 
     private static Scenario scenario(int kind) {
         boolean tree = (kind & 1) != 0;
@@ -468,6 +520,11 @@ public final class JournalRecoverySelfTest {
             case 7: return new Scenario(tree, Journal.PathKind.RENAME, p, p, true, false, false);
             // The source cannot go to the trash during the live paste: FAILED, source kept.
             case 8: return new Scenario(tree, Journal.PathKind.COPY_MOVE, p, sd, false, true, false);
+            // A server share: no placeholder, an exclusive rename, no stable inode after a reconnect.
+            case 10: return new Scenario(tree, Journal.PathKind.COPY_MOVE, p, SHARE, false, false, true);
+            case 11: return new Scenario(tree, Journal.PathKind.COPY, p, SHARE, true, false, false);
+            case 12: return intruded(new Scenario(tree, Journal.PathKind.COPY_MOVE, p, SHARE, false, false, false));
+            case 13: return new Scenario(tree, Journal.PathKind.COPY_MOVE, p, SHARE, false, true, false);
             default: return new Scenario(tree, Journal.PathKind.COPY_MOVE, sd, p, false, true, false);
         }
     }
@@ -545,6 +602,52 @@ public final class JournalRecoverySelfTest {
                         + " fault=" + work.fs.fault + " last effect=" + work.fs.lastEffect, failure);
             }
         }
+    }
+
+    /** The server renamed the entry but the answer never came back. */
+    private static int lostReplies() throws IOException {
+        for (int kind = 20; kind < 22; kind++) {
+            Scenario online = scenario(kind);
+            online.fs.loseReply = false;
+            require(online.execute().phase == Journal.Phase.DONE, "A lost reply was not settled by looking");
+            online.check();
+
+            Scenario cut = scenario(kind);
+            cut.fs.loseReply = true;
+            require(cut.execute().phase == Journal.Phase.RESERVING && cut.complete(cut.source),
+                    "An unknown outcome did not keep the source and its record");
+            cut.afterCrash();
+            require(cut.recover().get(0).items.get(0).phase == Journal.Phase.DONE, "Recovery missed the published copy");
+            require(!cut.fs.nodes.containsKey(cut.destination + "/" + VerifiedCopy.candidate("entry", cut.folder, 1)),
+                    "A second copy was made");
+            cut.check();
+
+            // Published, then removed or replaced by someone else before recovery: the source stays.
+            Scenario gone = scenario(kind);
+            gone.fs.loseReply = true;
+            gone.execute();
+            gone.afterCrash();
+            gone.fs.nodes.keySet().removeIf(path -> path.startsWith(gone.destination + "/entry"));
+            gone.fs.seed(gone.destination + "/entry", gone.folder ? Fs.Type.DIRECTORY : Fs.Type.FILE, new byte[0]);
+            require(gone.recover().get(0).items.get(0).phase == Journal.Phase.FAILED && gone.complete(gone.source)
+                    && gone.fs.nodes.containsKey(gone.destination + "/entry"), "Recovery touched another entry");
+
+            Scenario changed = scenario(kind);
+            Journal.Item item = changed.begin(changed.journal("first")).items.get(0);
+            JournalPaste.Host late = new JournalPaste.Host() {
+                @Override public void beforeCopy(Journal.Item i) {}
+                @Override public void checkSourceParent(Journal.Item i) {
+                    String leaf = changed.target() + (changed.folder ? "/nested/file" : "");
+                    changed.fs.nodes.get(leaf).data = new byte[]{1};
+                }
+                @Override public boolean mounted(Journal.Item i) { return true; }
+                @Override public void log(String message, Throwable error) {}
+            };
+            JournalPaste.Outcome outcome = new JournalPaste.Outcome();
+            JournalPaste.transfer(changed.fs, item, new VerifiedCopy.Job(), null, 51, late, outcome);
+            require(outcome.sourceKept && changed.complete(changed.source), "Trashed a source whose copy changed");
+        }
+        return 8;
     }
 
     private static int journalCases() throws IOException {
@@ -704,7 +807,7 @@ public final class JournalRecoverySelfTest {
     public static void main(String[] args) throws IOException {
         int[] steps = steps();
         int crashCases = crashSweep(steps);
-        int journalCases = journalCases();
+        int journalCases = journalCases() + lostReplies();
         randomFaults(steps);
         System.out.println("Journal recovery: ALL PASS (" + crashCases + " crash points, " + journalCases
                 + " journal and volume checks, 1000 random runs, seed " + SEED + ")");

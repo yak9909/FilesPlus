@@ -196,9 +196,12 @@ public final class VerifiedFolderMove {
         Manifest manifest = budget == null ? new Manifest(MAX_ENTRIES, Long.MAX_VALUE)
                 : new Manifest(budget.maxEntries + 1, budget.maxBytes);
         try {
-            Path src = new File(source.toLowerCase(Locale.ROOT)).toPath().normalize();
-            Path dst = new File(destination.toLowerCase(Locale.ROOT)).toPath().normalize();
-            if (dst.startsWith(src)) throw new Failed(Reason.IO, "Cannot transfer a folder into itself: " + source);
+            // A server folder is not a file path, and never lies inside a folder of the device.
+            if (!dstFs.exclusiveRename(destination)) {
+                Path src = new File(source.toLowerCase(Locale.ROOT)).toPath().normalize();
+                Path dst = new File(destination.toLowerCase(Locale.ROOT)).toPath().normalize();
+                if (dst.startsWith(src)) throw new Failed(Reason.IO, "Cannot transfer a folder into itself: " + source);
+            }
             Fs.Stat root = srcFs.lstat(source);
             requireDirectory(source, root);
             Fs.Stat parent = dstFs.lstat(destination);
@@ -408,6 +411,11 @@ public final class VerifiedFolderMove {
                                   boolean removable, String part, Fs.Stat staged, Cancellation cancellation,
                                   Observer observer)
             throws IOException {
+        if (fs.exclusiveRename(folder)) {
+            if (!parent.sameFile(fs.lstat(destination))) throw new Failed(Reason.IO, "Destination folder changed");
+            return VerifiedCopy.publishExclusive(fs, folder, name, true, removable, part, staged, cancellation,
+                    observer);
+        }
         Set<String> existing = VerifiedCopy.names(fs, folder);
         for (int n = 0; n < VerifiedCopy.MAX_NAME_ATTEMPTS; n++) {
             VerifiedCopy.checkCancelled(cancellation);
