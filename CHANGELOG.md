@@ -1,3 +1,9 @@
+## [1.0.0-dev.50](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.49...v1.0.0-dev.50) (2026-12-22)
+
+### 🐛 Bug Fixes
+
+* Keep SMB videos in libVLC steady when the network hangs or drops ([1477071](https://github.com/yak9909/FilesPlus/commit/1477071540a9211d628e0a09c66cca3f46e3cca6))
+
 ## [1.0.0-dev.49](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.48...v1.0.0-dev.49) (2026-12-22)
 
 ### ✨ New Features
