@@ -5,7 +5,7 @@ smali = "4220ae75f7"
 gson = "2.15.0"
 smbj = "0.15.0"
 # smbj declares bcprov only as a runtime dependency; keep the explicit entry to pin the version.
-bouncycastle = "1.85.2"
+bouncycastle = "1.87"
 # Playback engine for 4K (LGPL 2.1). The extension takes its classes, the patch bundle its native libraries.
 libvlc = "3.7.6"
 
