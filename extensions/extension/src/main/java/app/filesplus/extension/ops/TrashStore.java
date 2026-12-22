@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 /**
@@ -201,13 +202,15 @@ public final class TrashStore {
     /**
      * Gives operation folders that still carry their op id a readable name (DESIGN 5.12.5). One rename each; the
      * manifest stays as it is. Skips entries with a problem and those an unfinished job uses ({@code busy}: op ids
-     * and folder names). {@code stamp} turns the trash time into text such as "12-23 08.15". Returns how many.
+     * and folder names). {@code stamp} turns the trash time into text such as "12-23 08.15"; {@code stop} is asked
+     * before each one, as renaming a folder with many files can take seconds. Returns how many.
      */
-    public static int tidyNames(Fs fs, List<Entry> entries, Set<String> busy, Function<Long, String> stamp)
-            throws IOException {
+    public static int tidyNames(Fs fs, List<Entry> entries, Set<String> busy, Function<Long, String> stamp,
+                                BooleanSupplier stop) throws IOException {
         int renamed = 0;
         for (Entry entry : entries) {
             if (entry.problem != null || !entry.dirName.equals(entry.opId) || busy(entry, busy)) continue;
+            if (stop.getAsBoolean()) break;
             String trash = entry.opDir.substring(0, entry.opDir.lastIndexOf('/'));
             String leaf = entry.itemPath.substring(entry.itemPath.lastIndexOf('/') + 1);
             for (int n = 1; n <= 1000; n++) {

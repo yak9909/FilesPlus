@@ -97,7 +97,7 @@ final class TrashSelfTest {
             write(new File(item4, "b.txt"), "old b");
             manifest(op4, original4, item4, true, now);
             int named = TrashStore.tidyNames(TrashActions.FS, TrashActions.fresh(root,
-                    Collections.singletonList(op4.getName())), Collections.emptySet(), TrashActions::shortStamp);
+                    Collections.singletonList(op4.getName())), Collections.emptySet(), TrashActions::shortStamp, () -> false);
             TrashStore.Entry trip = TrashActions.fresh(root, Collections.singletonList(op4.getName())).get(0);
             made.add(new File(trip.opDir));
             r.check("names: readable, still found by its id", named == 1 && trip.problem == null

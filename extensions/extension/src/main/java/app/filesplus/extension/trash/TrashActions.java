@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import app.filesplus.extension.DiagLog;
 import app.filesplus.extension.ModSettings;
@@ -30,6 +31,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -40,11 +42,15 @@ public final class TrashActions {
     private static final String AREA = "trash";
     private static final long DAY = 24L * 60 * 60 * 1000;
     private static final long TIDY_START_MS = 1_000;
+    private static final long TIDY_LIMIT_MS = 2_000;
     private static final long TIDY_FINISH_MS = 10_000;
     static final LocalFs FS = new LocalFs();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService READER = Executors.newSingleThreadExecutor();
     private static boolean purgeScheduled;
+    private static boolean tidiedAtStart;
+    /** The trash is about to be shown: a run in the background must stop renaming. */
+    private static volatile boolean opening;
 
     private TrashActions() {}
 
@@ -211,18 +217,21 @@ public final class TrashActions {
     }
 
     /**
-     * Before the trash is shown: gives its folders readable names. Runs on the file thread, but a long paste may hold
-     * that one, so when it does not start within a second it is called off and the trash opens with the old names;
-     * it must not run later, under a visible list. Blocking: call it on the reader thread.
+     * Before the trash is shown: gives its folders readable names, for two seconds at most (the start of the app does
+     * the rest, see {@link #schedulePurge}). Runs on the file thread, but a long paste may hold that one, so when it
+     * does not start within a second it is called off and the trash opens with the old names; it must not run later,
+     * under a visible list. Blocking: call it on the reader thread.
      */
     static void tidy(Context app, List<File> volumes) {
         AtomicInteger state = new AtomicInteger();          // 0 waiting, 1 started, 2 called off
         CountDownLatch finished = new CountDownLatch(1);
+        opening = true;                                     // ends a run from the start of the app
         try {
             TabMove.fileExecutor().execute(() -> {
                 if (!state.compareAndSet(0, 1)) return;
                 try {
-                    tidyNow(app, volumes);
+                    long end = SystemClock.elapsedRealtime() + TIDY_LIMIT_MS;
+                    tidyNow(app, volumes, () -> SystemClock.elapsedRealtime() >= end);
                 } finally {
                     finished.countDown();
                 }
@@ -232,21 +241,23 @@ public final class TrashActions {
             else finished.await(TIDY_FINISH_MS, TimeUnit.MILLISECONDS);
         } catch (Throwable t) {
             DiagLog.e(AREA, "Cannot name the trash folders", t);
+        } finally {
+            opening = false;
         }
     }
 
-    static int tidyNow(Context app, List<File> volumes) {
+    private static void tidyNow(Context app, List<File> volumes, BooleanSupplier stop) {
         int renamed = 0;
         try {
             Set<String> busy = OperationJournal.busyTrashIds(app);
             for (File root : volumes) {
-                renamed += TrashStore.tidyNames(FS, TrashStore.list(FS, root.getPath()), busy, TrashActions::shortStamp);
+                renamed += TrashStore.tidyNames(FS, TrashStore.list(FS, root.getPath()), busy, TrashActions::shortStamp,
+                        stop);
             }
             if (renamed > 0) DiagLog.i(AREA, "Named " + renamed + " trash folder(s)");
         } catch (Throwable t) {
             DiagLog.e(AREA, "Cannot name the trash folders", t);
         }
-        return renamed;
     }
 
     /** No colon: not allowed in names on SD cards. */
@@ -301,12 +312,17 @@ public final class TrashActions {
         });
     }
 
-    /** At start and then every day: removes expired trash when the trash patch is applied. */
+    /** At start and then every day: removes expired trash when the trash patch is applied. At start also the names. */
     public static synchronized void schedulePurge(Context app) {
         try {
             if (!TrashHooks.installed() || purgeScheduled) return;
             purgeScheduled = true;
-            TabMove.fileExecutor().execute(() -> purgeIfDue(app, false));
+            boolean start = !tidiedAtStart;
+            tidiedAtStart = true;
+            TabMove.fileExecutor().execute(() -> {
+                purgeIfDue(app, false);
+                if (start) tidyNow(app, roots(app), () -> opening);
+            });
             MAIN.postDelayed(() -> {
                 synchronized (TrashActions.class) { purgeScheduled = false; }
                 schedulePurge(app);

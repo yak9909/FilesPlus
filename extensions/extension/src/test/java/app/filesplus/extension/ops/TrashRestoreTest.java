@@ -99,7 +99,9 @@ public final class TrashRestoreTest {
         fs.dirs(TRASH + "/op4/Busy");
         manifest(fs, "op4", VOL + "/Busy", "Busy");
         fs.dirs(TRASH + "/op5");
-        int n = TrashStore.tidyNames(fs, TrashStore.list(fs, VOL), new HashSet<>(Arrays.asList("op4")), at -> "12-23 08.15");
+        check("names: stops when asked", TrashStore.tidyNames(fs, TrashStore.list(fs, VOL), NONE, at -> "x", () -> true) == 0
+                && fs.has(TRASH + "/op1/Trip"));
+        int n = TrashStore.tidyNames(fs, TrashStore.list(fs, VOL), new HashSet<>(Arrays.asList("op4")), at -> "12-23 08.15", () -> false);
         check("names: three renamed", n == 3);
         check("names: readable", fs.has(TRASH + "/Trip (12-23 08.15)/Trip/a.jpg"));
         check("names: same name and minute gets (2)", fs.has(TRASH + "/Trip (12-23 08.15) (2)/Trip"));
@@ -112,7 +114,7 @@ public final class TrashRestoreTest {
                 && TrashStore.restoreProblem(renamed, VOL) == null);
         check("names: found by the folder name", TrashStore.find(all, "Trip (12-23 08.15)") == renamed);
         check("names: unknown id", TrashStore.find(all, "nope") == null);
-        check("names: second run does nothing", TrashStore.tidyNames(fs, all, new HashSet<>(Arrays.asList("op4")), at -> "x") == 0);
+        check("names: second run does nothing", TrashStore.tidyNames(fs, all, new HashSet<>(Arrays.asList("op4")), at -> "x", () -> false) == 0);
         check("names: busy id still blocks the expiry", TrashStore.expired(Collections.singletonList(renamed),
                 Long.MAX_VALUE / 2, 7, new HashSet<>(Arrays.asList("op1"))).isEmpty());
         check("names: busy folder blocks the expiry", TrashStore.expired(Collections.singletonList(renamed),
@@ -142,7 +144,7 @@ public final class TrashRestoreTest {
     private static void parts() throws Exception {
         TrashStoreTest.MemFs fs = trip();
         Moves moves = new Moves(fs);
-        TrashStore.tidyNames(fs, TrashStore.list(fs, VOL), NONE, at -> "s");
+        TrashStore.tidyNames(fs, TrashStore.list(fs, VOL), NONE, at -> "s", () -> false);
         TrashRestore.Outcome one = part(fs, moves, "a.jpg");
         check("part: photo back, folder made again", "old a.jpg".equals(text(fs, VOL + "/DCIM/Trip/a.jpg")));
         check("part: counted, the rest stays", one.gone.size() == 1 && one.renamed == 0
