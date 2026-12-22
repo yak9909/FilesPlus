@@ -580,10 +580,10 @@ public final class SettingsPages {
         Clipboard.State clip = Clipboard.get(activity);
         row(screen, tr("クリップボード", "Clipboard"),
                 clip.isEmpty() ? tr("空", "Empty") : clip.mode.name() + " (" + clip.items.size() + ")", null);
-        java.io.File lastFolder = DestinationHistory.last();
+        app.filesplus.extension.move.Destination lastFolder = DestinationHistory.last();
         row(screen, tr("送る", "Send to"), tr("履歴 " + DestinationHistory.size() + " 件、先頭 ",
                         DestinationHistory.size() + " in history, first ")
-                + (lastFolder == null ? "-" : lastFolder.getPath()) + tr("、", ", ")
+                + (lastFolder == null ? "-" : lastFolder.fullName()) + tr("、", ", ")
                 + app.filesplus.extension.clip.ClipHooks.sendSummary(japanese), null);
         if (TrashHooks.installed()) trashDiagnostics();
         row(screen, tr("プレビューの長押しフック", "Preview long-press hook"),

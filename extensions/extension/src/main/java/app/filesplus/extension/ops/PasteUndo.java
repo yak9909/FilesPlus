@@ -1,9 +1,13 @@
 package app.filesplus.extension.ops;
 
 import java.io.IOException;
+import java.nio.file.DirectoryNotEmptyException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.BiConsumer;
 
 /**
  * What the last paste or send changed, kept so that it can be undone once (DESIGN 5.14). Pure Java: the
@@ -20,14 +24,25 @@ public final class PasteUndo {
         final String target;
         final String sourceVolume;
         final String trashOpId;
+        /** Only for a server target: the source as it was sent, by path relative to it. */
+        final Map<String, Fs.Stat> sent;
+        /** Only for a server target: the file or folder the paste made there, as checked before it got its name. */
+        final Fs.Stat made;
 
         public Candidate(Kind kind, boolean done, String source, String target, String sourceVolume, String trashOpId) {
+            this(kind, done, source, target, sourceVolume, trashOpId, Collections.emptyMap(), null);
+        }
+
+        public Candidate(Kind kind, boolean done, String source, String target, String sourceVolume, String trashOpId,
+                         Map<String, Fs.Stat> sent, Fs.Stat made) {
+            this.made = made;
             this.kind = kind;
             this.done = done;
             this.source = source;
             this.target = target;
             this.sourceVolume = sourceVolume;
             this.trashOpId = trashOpId;
+            this.sent = sent;
         }
     }
 
@@ -39,14 +54,26 @@ public final class PasteUndo {
         public final String sourceVolume;
         public final String trashOpId;
         public final Fs.Stat targetStat;
+        private final Map<String, Fs.Stat> sent;
+        /** Only for a server target: everything the paste made there, parents first. */
+        private final Map<String, Fs.Stat> copies;
+
+        /** The target is on a server, where a copy has no trash to go to (DESIGN 10.14). */
+        public boolean remote() { return RoutedFs.isRemote(target); }
 
         Entry(Candidate candidate, Fs.Stat targetStat) {
+            this(candidate, targetStat, Collections.emptyMap());
+        }
+
+        Entry(Candidate candidate, Fs.Stat targetStat, Map<String, Fs.Stat> copies) {
             kind = candidate.kind;
             source = candidate.source;
             target = candidate.target;
             sourceVolume = candidate.sourceVolume;
             trashOpId = candidate.trashOpId;
             this.targetStat = targetStat;
+            sent = candidate.sent;
+            this.copies = copies;
         }
     }
 
@@ -83,8 +110,17 @@ public final class PasteUndo {
     public static List<Candidate> candidates(Journal.Job job) {
         List<Candidate> out = new ArrayList<>();
         for (Journal.Item item : job.items) {
-            out.add(new Candidate(kind(job.mode, item.pathKind), item.phase == Journal.Phase.DONE, item.source,
-                    item.target(), item.sourceVolume, item.trashId));
+            boolean done = item.phase == Journal.Phase.DONE;
+            Map<String, Fs.Stat> sent = Collections.emptyMap();
+            if (done && RoutedFs.isRemote(item.target())) {
+                try {
+                    sent = item.tree();
+                } catch (IOException e) {
+                    done = false; // Without the record of what was sent nothing can be told apart later.
+                }
+            }
+            out.add(new Candidate(kind(job.mode, item.pathKind), done, item.source, item.target(), item.sourceVolume,
+                    item.trashId, sent, item.verifiedIdentity));
         }
         return out;
     }
@@ -94,6 +130,14 @@ public final class PasteUndo {
         List<Entry> entries = new ArrayList<>();
         for (Candidate candidate : candidates) {
             if (!candidate.done || candidate.target == null) continue;
+            if (RoutedFs.isRemote(candidate.target)) {
+                Map<String, Fs.Stat> copies = copies(fs, candidate);
+                // A cut can bring its source back even when the server did not answer; its copy then stays.
+                if (!copies.isEmpty() || candidate.kind == Kind.COPY_MOVE) {
+                    entries.add(new Entry(candidate, copies.get(""), copies));
+                }
+                continue;
+            }
             Fs.Stat stat;
             try {
                 stat = fs.lstat(candidate.target);
@@ -107,12 +151,98 @@ public final class PasteUndo {
     }
 
     /**
+     * Everything a paste made on a server that is still what was sent. What is missing here is never deleted. The
+     * record is taken when the whole paste ends, which can be long after one item arrived, so anything that may have
+     * changed since then is left out: another file or folder under that name, another size, another time than the
+     * source's (which every copy gets).
+     */
+    private static Map<String, Fs.Stat> copies(Fs fs, Candidate candidate) {
+        Map<String, Fs.Stat> copies = new LinkedHashMap<>();
+        if (candidate.made == null) return copies;
+        try {
+            for (Map.Entry<String, Fs.Stat> sent : candidate.sent.entrySet()) {
+                Fs.Stat now = fs.lstat(fs.child(candidate.target, sent.getKey()));
+                Fs.Stat source = sent.getValue();
+                boolean root = sent.getKey().isEmpty();
+                if (root && !candidate.made.sameFile(now)) return new LinkedHashMap<>();
+                if (now != null && now.type == source.type && (now.type == Fs.Type.DIRECTORY
+                        || now.size == source.size && sameTime(now, source))) copies.put(sent.getKey(), now);
+            }
+        } catch (IOException e) {
+            // The server went away: what was recorded so far is still true.
+        }
+        return copies;
+    }
+
+    /** Equal up to the coarsest clock of a server's file system (FAT keeps two seconds). */
+    private static boolean sameTime(Fs.Stat a, Fs.Stat b) {
+        return Math.abs(a.mtime.toMillis() - b.mtime.toMillis()) <= 2000;
+    }
+
+    /** Whether the source of a copy is still on the device as it was sent, so its copy is not the last one. */
+    public static boolean sourceKept(Fs fs, Entry entry) throws IOException {
+        return entry.sent.containsKey("") && JournalTree.sameSource(fs, entry.source, entry.sent, true, true);
+    }
+
+    /**
+     * Deletes what the paste made on a server, except for files that were changed or added since and the folders that
+     * hold them. True when nothing of it is left.
+     */
+    public static boolean removeCopies(Fs fs, Entry entry, BiConsumer<String, Throwable> log) {
+        boolean all = true;
+        List<String> folders = new ArrayList<>();
+        try {
+            Fs.Stat now = fs.lstat(entry.target);
+            if (now == null) return true;
+            Fs.Stat root = entry.copies.get("");
+            if (root == null || !root.sameFile(now)) return false;
+        } catch (IOException e) {
+            log.accept("Cannot look at " + entry.target, e);
+            return false;
+        }
+        for (Map.Entry<String, Fs.Stat> copy : entry.copies.entrySet()) {
+            if (copy.getValue().type == Fs.Type.DIRECTORY) {
+                folders.add(copy.getKey());
+                continue;
+            }
+            String path = fs.child(entry.target, copy.getKey());
+            try {
+                all &= fs.unlinkUnchanged(path, copy.getValue());
+            } catch (IOException e) {
+                all = false;
+                log.accept("Cannot delete the copy " + path, e);
+            }
+        }
+        Collections.reverse(folders);
+        for (String folder : folders) {
+            String path = fs.child(entry.target, folder);
+            try {
+                Fs.Stat now = fs.lstat(path);
+                if (now == null) continue;
+                if (entry.copies.get(folder).sameFile(now)) fs.rmdir(path);
+                else all = false;
+            } catch (DirectoryNotEmptyException e) {
+                all = false;
+            } catch (IOException e) {
+                all = false;
+                log.accept("Cannot delete the copied folder " + path, e);
+            }
+        }
+        return all;
+    }
+
+    /**
      * Splits the entries into those still as the paste left them and the rest. A file must keep its identity, size
      * and time; a folder only its identity (its own size and time change with its contents).
      */
     public static Plan plan(Fs fs, Record record) {
         Plan plan = new Plan();
         for (Entry entry : record.entries) {
+            if (entry.remote()) {
+                // Decided file by file in removeCopies: a changed copy does not keep the source from coming back.
+                plan.ready.add(entry);
+                continue;
+            }
             Fs.Stat now;
             try {
                 now = fs.lstat(entry.target);

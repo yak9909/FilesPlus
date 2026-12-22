@@ -14,6 +14,10 @@ public final class Recovery {
         void checkPaths(Journal.Item item) throws IOException;
         void scan(Journal.Item item);
         void log(String message, Throwable error);
+        /** Jobs left alone in this run, without a record. */
+        default boolean skip(Journal.Job job) { return false; }
+        /** Why the volume can never be reached again (its saved connection was deleted), or null. */
+        default String gone(String volume) { return null; }
     }
 
     private final Fs fs;
@@ -29,12 +33,22 @@ public final class Recovery {
     public List<Journal.Job> run(boolean manual) throws IOException {
         List<Journal.Job> jobs = journal.read();
         for (Journal.Job job : jobs) {
-            if (manual && journal.active(job)) continue;
+            if (journal.active(job) || access.skip(job)) continue;
             for (Journal.Item item : job.items) {
                 if (item.phase.terminal() || (!manual && item.attempts >= 3)) continue;
                 try {
                     if (item.refused != null) {
                         fail(item, item.refused);
+                        continue;
+                    }
+                    String gone = access.gone(job.volume);
+                    if (gone != null && access.mounted(item.sourceVolume)) {
+                        // Nothing on the server can be checked any more: end it, leaving the device as it is.
+                        if (item.pathKind == Journal.PathKind.COPY_MOVE) {
+                            JournalTrash.clearReservation(fs, item);
+                            JournalTrash.clearTemporaryManifest(fs, item);
+                        }
+                        fail(item, gone);
                         continue;
                     }
                     if (!access.mounted(job.volume) || !access.mounted(item.sourceVolume)) {
@@ -74,6 +88,19 @@ public final class Recovery {
                 rollback(item);
                 return;
             case RESERVING:
+                if (exclusive(item)) {
+                    if (fs.lstat(item.temporary()) != null) {
+                        // Not published: whatever has the final name belongs to someone else.
+                        item.abandonReservation();
+                        break;
+                    }
+                    if (!content(item, item.target())) {
+                        fail(item, "PUBLICATION_LOST");
+                        return;
+                    }
+                    item.committed();
+                    break;
+                }
                 if (!clearReservation(item)) {
                     removeTemporary(item);
                     fail(item, "RESERVATION_CHANGED");
@@ -200,7 +227,11 @@ public final class Recovery {
         fs.syncDirectory(item.job.destination);
     }
 
+    private boolean exclusive(Journal.Item item) { return fs.exclusiveRename(item.job.destination); }
+
     private boolean clearReservation(Journal.Item item) throws IOException {
+        // No placeholder is ever made there, so there is nothing of ours to clear.
+        if (exclusive(item)) return true;
         if (item.target() == null) return true;
         Fs.Stat parent = fs.lstat(item.job.destination);
         if (parent == null) return true;
@@ -295,6 +326,10 @@ public final class Recovery {
     }
 
     private static void reserveAndRename(Fs fs, Journal.Item item, String from, String folder) throws IOException {
+        if (fs.exclusiveRename(folder)) {
+            publishExclusive(fs, item, from, folder);
+            return;
+        }
         Set<String> existing = VerifiedCopy.names(fs, folder);
         for (int n = 0; n < VerifiedCopy.MAX_NAME_ATTEMPTS; n++) {
             String name = VerifiedCopy.candidate(item.name, item.folder, n);
@@ -328,6 +363,31 @@ public final class Recovery {
                 throw e;
             }
             return;
+        }
+        throw new IOException("No free name in " + item.job.destination);
+    }
+
+    private static void publishExclusive(Fs fs, Journal.Item item, String from, String folder) throws IOException {
+        Set<String> existing = VerifiedCopy.names(fs, folder);
+        for (int n = 0; n < VerifiedCopy.MAX_NAME_ATTEMPTS; n++) {
+            String name = VerifiedCopy.candidate(item.name, item.folder, n);
+            VerifiedCopy.checkName(name, item.job.removable);
+            if (existing.contains(name)) continue;
+            // The caller compared the entry with the record; its identity may be new since the paste.
+            Fs.Stat staged = fs.lstat(from);
+            if (staged == null) throw new Fs.SourceChanged(from);
+            item.reserving(fs.child(folder, name));
+            try {
+                VerifiedCopy.renameExclusive(fs, from, fs.child(folder, name), staged);
+                return;
+            } catch (FileAlreadyExistsException e) {
+                item.abandonReservation();
+            } catch (Fs.Uncertain e) {
+                throw e;
+            } catch (IOException e) {
+                item.abandonReservation();
+                throw e;
+            }
         }
         throw new IOException("No free name in " + item.job.destination);
     }

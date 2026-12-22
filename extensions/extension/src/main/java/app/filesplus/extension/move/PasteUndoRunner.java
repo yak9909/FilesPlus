@@ -8,8 +8,10 @@ import app.filesplus.extension.DiagLog;
 import app.filesplus.extension.foldertabs.FolderTrash;
 import app.filesplus.extension.foldertabs.TabMove;
 import app.filesplus.extension.ops.Fs;
-import app.filesplus.extension.ops.LocalFs;
 import app.filesplus.extension.ops.PasteUndo;
+import app.filesplus.extension.ops.RoutedFs;
+import app.filesplus.extension.smb.SmbPlaces;
+import app.filesplus.extension.smb.SmbRoots;
 import app.filesplus.extension.trash.TrashActions;
 
 import java.io.File;
@@ -24,7 +26,7 @@ import java.util.function.Consumer;
  */
 public final class PasteUndoRunner {
     private static final String AREA = "undo";
-    private static final LocalFs FS = new LocalFs();
+    private static final Fs FS = OperationJournal.FS;
 
     private PasteUndoRunner() {}
 
@@ -60,6 +62,12 @@ public final class PasteUndoRunner {
         int undone = 0;
         int renamed = 0;
         int failed = plan.changed;
+        int left = 0;
+        try {
+            if (RoutedFs.isRemote(record.destination)) SmbPlaces.retry(record.destination);
+        } catch (java.io.IOException e) {
+            DiagLog.e(AREA, "Cannot ask the server again", e);
+        }
         for (PasteUndo.Entry entry : plan.ready) {
             try {
                 switch (entry.kind) {
@@ -91,10 +99,17 @@ public final class PasteUndoRunner {
                             throw new IllegalStateException("Source not restored: " + entry.trashOpId);
                         }
                         renamed += restored.renamed;
-                        FolderTrash.trashForUndo(app, new File(entry.target), entry.targetStat);
+                        if (!entry.remote()) FolderTrash.trashForUndo(app, new File(entry.target), entry.targetStat);
+                        else if (!removeCopies(entry)) left++;
                         break;
                     }
                     case COPY:
+                        if (entry.remote()) {
+                            // The copy may be the last one by now: then it stays.
+                            if (!PasteUndo.sourceKept(FS, entry)) throw new IllegalStateException("Source changed or gone");
+                            if (!removeCopies(entry)) throw new IllegalStateException("Copy left on the server");
+                            break;
+                        }
                         FolderTrash.trashForUndo(app, new File(entry.target), entry.targetStat);
                         break;
                 }
@@ -105,14 +120,25 @@ public final class PasteUndoRunner {
                 DiagLog.e(AREA, "Cannot undo " + entry.kind + " " + entry.target, t);
             }
         }
-        return text(ja, undone, renamed, failed);
+        Destination destination = Destination.parse(record.destination);
+        if (destination != null) SmbRoots.contentChanged(destination.server());
+        return text(ja, undone, renamed, failed, left);
     }
 
-    static String text(boolean ja, int undone, int renamed, int failed) {
+    private static boolean removeCopies(PasteUndo.Entry entry) {
+        return PasteUndo.removeCopies(FS, entry, (message, error) -> DiagLog.e(AREA, message, error));
+    }
+
+    /** {@code left}: items whose source is back while something of their copy stays on the server. */
+    static String text(boolean ja, int undone, int renamed, int failed, int left) {
         StringBuilder sb = new StringBuilder();
         if (undone > 0) {
             sb.append(ja ? undone + " 件を元に戻しました" : "Undid " + undone + (undone == 1 ? " item" : " items"));
             if (renamed > 0) sb.append(ja ? "（" + renamed + " 件は名前を変えました）" : " (" + renamed + " renamed)");
+        }
+        if (left > 0) {
+            sb.append(ja ? "。SMB 側のコピー " + left + " 件は残しました（あとから変わったか、つながりません）"
+                    : ". " + left + (left == 1 ? " copy" : " copies") + " left on the server (changed since, or not reachable)");
         }
         if (failed > 0) {
             if (sb.length() > 0) sb.append(ja ? "。" : ". ");

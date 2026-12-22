@@ -259,6 +259,20 @@ public final class Journal {
             }
         }
 
+        /**
+         * The check right before the source of a finished copy goes to the trash. On a server the copy was already
+         * read back in full, so only identity, structure and sizes are compared again, not every byte.
+         */
+        public void checkCommitted() throws IOException {
+            if (!fs.exclusiveRename(job.destination)) {
+                checkDestination();
+                return;
+            }
+            Fs.Stat now = target() == null ? null : fs.lstat(target());
+            if (verifiedIdentity == null || !verifiedIdentity.sameFile(now)
+                    || !JournalTree.sameShape(fs, target(), tree(), now)) throw new Fs.SourceChanged(target());
+        }
+
         public void checkSource() throws IOException {
             if (!JournalTree.sameSource(fs, source, tree(), true, pathKind != PathKind.RENAME)) {
                 throw new Fs.SourceChanged(source);
@@ -346,11 +360,15 @@ public final class Journal {
          */
         public void keepSource() {
             if (phase != Phase.COMMITTED) throw new IllegalStateException("Source kept in " + phase);
-            try {
-                JournalTrash.clearReservation(fs, this);
-                JournalTrash.clearTemporaryManifest(fs, this);
-            } catch (IOException e) {
-                warning.accept("Cannot clear the trash placeholder of " + source + ": " + e);
+            // Nothing looks at a failed item again, so a passing error must not leave an empty entry in the trash.
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    JournalTrash.clearReservation(fs, this);
+                    JournalTrash.clearTemporaryManifest(fs, this);
+                    break;
+                } catch (IOException e) {
+                    warning.accept("Cannot clear the trash placeholder of " + source + ": " + e);
+                }
             }
             fail(SOURCE_TRASH_FAILED);
         }
@@ -492,7 +510,8 @@ public final class Journal {
         Job job = new Job(file, VerifiedCopy.newOpId(), owner, mode, destination, volume, removable, now, parent, sources);
         List<Object> items = new ArrayList<>();
         for (Item item : job.items) {
-            if (fs.lstat(item.temporary()) != null) throw new IOException("Temporary name already in use");
+            // On a server that would cost a round trip per item; the exclusive create finds a clash as well.
+            if (!fs.exclusiveRename(destination) && fs.lstat(item.temporary()) != null) throw new IOException("Temporary name already in use");
             Map<String, Object> entries = new LinkedHashMap<>();
             item.tree.forEach((key, value) -> entries.put(key, stat(value)));
             Map<String, Object> planned = fields("source", item.source, "volume", item.sourceVolume,

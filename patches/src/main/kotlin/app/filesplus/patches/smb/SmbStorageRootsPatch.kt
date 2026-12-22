@@ -31,6 +31,7 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 
 private const val HOOK = "${Constants.EXT}smb/SmbRoots;"
 private const val ROOT_REFRESH = "${Constants.EXT}smb/SmbRoots\$RootRefresh;"
+private const val LIST_RELOAD = "${Constants.EXT}smb/SmbRoots\$ListReload;"
 private const val BROWSER_ACTIVITY =
     "Lcom/google/android/apps/nbu/files/advancedbrowsing/browser/AdvancedBrowsingActivity;"
 private const val BUNDLE = "Landroid/os/Bundle;"
@@ -254,9 +255,35 @@ val smbStorageRootsPatch = bytecodePatch(
         check(registers.opcode == Opcode.INVOKE_STATIC && registers.registerCount == 2)
         storageView.replaceInstruction(breadcrumbCall.index,
             "invoke-static {v${registers.registerC}, v${registers.registerD}}, $breadcrumbBridge")
+        // The app loads the open folder again when its background fetch fails. A paste to a server uses that same
+        // call: the app watches no server, and a recreated screen keeps the old list.
+        val fetchFailed = unique("folder content retry") {
+            it.parameterTypes == listOf("Ljava/lang/Throwable;") &&
+                it.string("BackgroundFetch: Unable to load folder content") &&
+                it.calls().any { call -> call.definingClass == storage.type }
+        }
+        val load = fetchFailed.calls().single {
+            it.definingClass == storage.type && it.parameterTypes == listOf("I", "I") && it.returnType == "V"
+        }
+        val sorting = fetchFailed.fields().filter { it.definingClass == storage.type && it.type == "I" }
+        check(sorting.size == 2) { "SMB roots fingerprint folder sorting: expected 2 fields, got $sorting" }
+        storage.interfaces.add(LIST_RELOAD)
+        val reload = MutableMethod(ImmutableMethod(storage.type, "modKitReloadList", emptyList(), "V",
+            AccessFlags.PUBLIC.value or AccessFlags.FINAL.value, emptySet(), emptySet(), MutableMethodImplementation(3)))
+        reload.addInstructions(0, """
+            iget v0, p0, ${sorting[0]}
+            iget v1, p0, ${sorting[1]}
+            invoke-virtual {p0, v0, v1}, $load
+            return-void
+        """.trimIndent())
+        storage.methods.add(reload)
+
         fragment.afterBrowserMethod(storageView, """
             invoke-virtual {p0}, ${browser.storagePeer}
             move-result-object v1
+            invoke-virtual {p0}, $host
+            move-result-object v2
+            invoke-static {v2, v1}, $HOOK->listShown($ACTIVITY$LIST_RELOAD)V
             iget-object v1, v1, $currentFolder
             invoke-virtual {p0}, $host
             move-result-object v2

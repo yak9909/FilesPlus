@@ -16,10 +16,12 @@ import app.filesplus.extension.ops.Fs;
 import app.filesplus.extension.ops.Journal;
 import app.filesplus.extension.ops.JobProgress;
 import app.filesplus.extension.ops.JournalPaste;
-import app.filesplus.extension.ops.LocalFs;
 import app.filesplus.extension.ops.OpService;
+import app.filesplus.extension.ops.RoutedFs;
 import app.filesplus.extension.ops.VerifiedCopy;
 import app.filesplus.extension.ops.VerifiedFolderMove;
+import app.filesplus.extension.smb.SmbErrors;
+import app.filesplus.extension.smb.SmbPlaces;
 
 import java.io.File;
 import java.io.IOException;
@@ -44,7 +46,9 @@ public final class TabMove {
     private static final Uri FILES = MediaStore.Files.getContentUri("external");
     private static final int CHUNK = 400;
     private static final int SCAN_BATCH = 500;
-    private static final LocalFs LOCAL = new LocalFs();
+    private static final Fs FS = OperationJournal.FS;
+    /** The last problem the engine reported for the running item. File executor only. */
+    private static Throwable lastProblem;
     private static volatile String lastCrossVolumeCopy;
 
     private static ExecutorService fileExecutor;
@@ -58,6 +62,9 @@ public final class TabMove {
         public boolean hashStopped;
         public boolean sourceKept;
         public final List<String> keptSources = new ArrayList<>();
+        /** The destination is on a server, and what went wrong there last (null when nothing did). */
+        public boolean server;
+        public String serverError;
     }
 
     private TabMove() {}
@@ -145,6 +152,7 @@ public final class TabMove {
         if (record == null) return;
         try {
             record.close();
+            OperationJournal.ended(record);
         } catch (Throwable t) {
             DiagLog.e(AREA, "Cannot finish journal job " + record.id, t);
         }
@@ -152,7 +160,7 @@ public final class TabMove {
 
     /** Recounts present items on the file executor before the paste touches the destination. */
     public static VerifiedFolderMove.PasteBudget measurePaste(List<String> sources) throws IOException {
-        return VerifiedFolderMove.measurePaste(LOCAL, sources, PasteRules.maxEntries(), PasteRules.maxBytes());
+        return VerifiedFolderMove.measurePaste(FS, sources, PasteRules.maxEntries(), PasteRules.maxBytes());
     }
 
     public static Result transfer(Context context, List<String> sources, Journal.Job record, VerifiedCopy.Job job,
@@ -175,10 +183,14 @@ public final class TabMove {
         List<String> oldPaths = new ArrayList<>();
         List<String> newPaths = new ArrayList<>();
         List<Journal.Item> scanned = new ArrayList<>();
-        File destination = new File(record.destination);
+        boolean server = RoutedFs.isRemote(record.destination);
+        result.server = server;
+        File destination = server ? null : new File(record.destination);
         boolean copyOnly = "COPY".equals(record.mode);
         for (String path : sources) {
             Journal.Item item = record.item(path);
+            boolean started = false;
+            lastProblem = null;
             try {
                 if (progress != null && progress.cancelled()) {
                     throw new JournalPaste.Failure(VerifiedCopy.Reason.CANCELLED);
@@ -193,7 +205,7 @@ public final class TabMove {
                 File source = new File(path);
                 File parent = source.getParentFile();
                 if (parent == null || !parent.getAbsoluteFile().equals(parent.getCanonicalFile())
-                        || !destination.equals(destination.getCanonicalFile())) {
+                        || (!server && !destination.equals(destination.getCanonicalFile()))) {
                     throw new IOException("Linked parent or destination");
                 }
                 if (VerifiedCopy.mediaStoreName(source.getName())) throw new JournalPaste.Failure(VerifiedCopy.Reason.NAME_INVALID);
@@ -218,28 +230,31 @@ public final class TabMove {
                 if (item.pathKind == Journal.PathKind.RENAME && item.folder) {
                     childPaths.addAll(FolderTrash.mediaPaths(context, source));
                 }
+                // Once the server is gone, the items that are left end here instead of each waiting for it.
+                if (server) SmbPlaces.connect(record.destination);
+                started = true;
                 JournalPaste.Outcome outcome = transferItem(item, job, budget, result,
                         progress != null ? progress : () -> false);
                 if (outcome.copied) {
                     childPaths.clear();
                     childPaths.addAll(outcome.children);
                 }
-                File target = new File(outcome.target);
                 if (copyOnly) {
                     result.copied++;
                 } else {
                     result.moved++;
                     oldPaths.add(source.getPath());
                 }
-                newPaths.add(target.getPath());
+                if (!server) newPaths.add(outcome.target);
                 if (JournalPaste.needsDone(item)) scanned.add(item);
                 String oldPrefix = source.getPath() + File.separator;
                 for (String child : childPaths) {
                     if (!copyOnly) oldPaths.add(child);
-                    newPaths.add(target.getPath() + File.separator + child.substring(oldPrefix.length()));
+                    if (!server) newPaths.add(outcome.target + File.separator + child.substring(oldPrefix.length()));
                 }
-                if (!target.getName().equals(source.getName())) {
-                    DiagLog.i(AREA, "Renamed on conflict: " + source.getName() + " -> " + target.getName());
+                String targetName = outcome.target.substring(outcome.target.lastIndexOf('/') + 1);
+                if (!targetName.equals(source.getName())) {
+                    DiagLog.i(AREA, "Renamed on conflict: " + source.getName() + " -> " + targetName);
                 }
             } catch (Journal.WriteFailure e) {
                 result.failed++;
@@ -250,8 +265,13 @@ public final class TabMove {
                         : t instanceof IOException ? VerifiedCopy.reason((IOException) t) : VerifiedCopy.Reason.IO;
                 result.reasons.add(reason);
                 String detail = reason == VerifiedCopy.Reason.IO ? t.toString() : reason.name();
+                if (server && reason == VerifiedCopy.Reason.IO) {
+                    result.serverError = SmbErrors.describe(lastProblem != null ? lastProblem : t);
+                }
                 try {
-                    OperationJournal.fail(item, detail);
+                    // An item that never started left nothing on the server for a recovery to look for.
+                    if (server && !started) item.fail(detail);
+                    else OperationJournal.fail(item, detail);
                 } catch (Throwable error) {
                     DiagLog.e(AREA, "Cannot write failure for " + path, error);
                 }
@@ -269,7 +289,7 @@ public final class TabMove {
             }
         }
         String completed = copyOnly ? "copied=" + result.copied : "moved=" + result.moved;
-        DiagLog.i(AREA, (copyOnly ? "Copy to " : "Move to ") + destination + ": " + completed
+        DiagLog.i(AREA, (copyOnly ? "Copy to " : "Move to ") + record.destination + ": " + completed
                 + ", skipped=" + result.skipped + ", failed=" + result.failed);
         return result;
     }
@@ -294,8 +314,9 @@ public final class TabMove {
 
     private static final JournalPaste.Host HOST = new JournalPaste.Host() {
         @Override public void beforeCopy(Journal.Item item) throws IOException {
-            File folder = new File(item.job.destination);
-            if (item.folder && (!folder.canWrite() || !Environment.isExternalStorageManager())) {
+            String folder = item.job.destination;
+            if (item.folder && ((!RoutedFs.isRemote(folder) && !new File(folder).canWrite())
+                    || !Environment.isExternalStorageManager())) {
                 throw new IOException("Destination is not writable or all-files access is missing: " + folder);
             }
         }
@@ -307,7 +328,10 @@ public final class TabMove {
 
         @Override public boolean mounted(Journal.Item item) { return OperationJournal.mounted(item); }
 
-        @Override public void log(String message, Throwable error) { DiagLog.e(AREA, message, error); }
+        @Override public void log(String message, Throwable error) {
+            if (error != null) lastProblem = error;
+            DiagLog.e(AREA, message, error);
+        }
     };
 
     /** Runs one item through the shared journaled steps and logs the copy summary for Diagnostics. */
@@ -319,7 +343,7 @@ public final class TabMove {
         JournalPaste.Outcome outcome = new JournalPaste.Outcome();
         String summary = "FAILED/" + VerifiedCopy.Reason.IO;
         try {
-            JournalPaste.transfer(LOCAL, item, job, budget, budget == null ? 100_000 : PasteRules.maxEntries() + 1,
+            JournalPaste.transfer(FS, item, job, budget, budget == null ? 100_000 : PasteRules.maxEntries() + 1,
                     HOST, outcome, cancellation);
             boolean copyOnly = item.pathKind == Journal.PathKind.COPY;
             summary = copyOnly ? "COPIED" : "MOVED";
@@ -360,8 +384,8 @@ public final class TabMove {
             relatives = Collections.singletonList("");
         }
         for (String relative : relatives) {
-            if (item.pathKind != Journal.PathKind.COPY) oldPaths.add(LOCAL.child(item.source, relative));
-            newPaths.add(LOCAL.child(target, relative));
+            if (item.pathKind != Journal.PathKind.COPY) oldPaths.add(FS.child(item.source, relative));
+            if (!RoutedFs.isRemote(target)) newPaths.add(FS.child(target, relative));
         }
         if (item.folder && item.pathKind == Journal.PathKind.RENAME) {
             for (String oldPath : FolderTrash.mediaPaths(context, new File(item.source))) {

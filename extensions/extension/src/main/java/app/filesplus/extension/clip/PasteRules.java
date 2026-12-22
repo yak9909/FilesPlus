@@ -19,7 +19,7 @@ import java.util.Locale;
  * {@code java.io} (no Android types), so it also runs on a plain JVM. It reads a few folder names and writability
  * but never changes anything.
  *
- * <p>Reasons are checked in this order: EMPTY, SMB, ALL_TAB_DISABLED, PROTECTED, INTO_SELF, SAME_FOLDER,
+ * <p>Reasons are checked in this order: EMPTY, SMB (SHARE_LIST), ALL_TAB_DISABLED, PROTECTED, INTO_SELF, SAME_FOLDER,
  * NOT_WRITABLE, TOO_LARGE. Items that no longer exist are not a reason: a paste skips and counts
  * them. A paste where only some items are already in the folder is allowed (those are skipped).
  */
@@ -70,8 +70,12 @@ public final class PasteRules {
          * contents, or a folder that was not measured (waits for S6).
          */
         TOO_LARGE,
-        /** SMB is never a source or a target until S9. */
+        /** SMB is never a source. */
         SMB,
+        /** The list of shares of an SMB connection: a share has to be opened first. */
+        SHARE_LIST,
+        /** The folder on the server could not be opened when the paste started. */
+        UNREACHABLE,
         /** The "All" tab setting does not give a folder to paste into. */
         ALL_TAB_DISABLED,
         /** The clipboard has nothing in it. */
@@ -114,10 +118,10 @@ public final class PasteRules {
     private static Result decide(Clipboard.State state, PasteTarget target) throws IOException {
         if (state == null || state.items.isEmpty()) return Result.refused(Reason.EMPTY);
         if (target == null) return Result.refused(Reason.NOT_WRITABLE);
-        if (target.isSmb()) return Result.refused(Reason.SMB);
         for (ClipItem item : state.items) {
             if (item.path() == null || item.path().startsWith("smb://")) return Result.refused(Reason.SMB);
         }
+        if (target.isSmb()) return decideServer(state, target);
         if (target.isAllTab()) {
             if (target.needsPicker()) return tooLarge(state) ? Result.refused(Reason.TOO_LARGE) : Result.pick();
             if (target.folder() == null) return Result.refused(Reason.ALL_TAB_DISABLED);
@@ -152,6 +156,17 @@ public final class PasteRules {
         if (!writable(dest, target.createIfMissing())) return Result.refused(Reason.NOT_WRITABLE);
         if (tooLarge(state)) return Result.refused(Reason.TOO_LARGE);
         return Result.ok();
+    }
+
+    /** Only the sources are looked at: whether the server answers shows when the paste starts (DESIGN 10.14). */
+    private static Result decideServer(Clipboard.State state, PasteTarget target) throws IOException {
+        if (target.server() == null) return Result.refused(Reason.SHARE_LIST);
+        List<File> roots = canonicalRoots(target.roots());
+        for (ClipItem item : state.items) {
+            File source = canonicalSource(new File(item.path()));
+            if (protectedSource(source, volumeOf(source, roots))) return Result.refused(Reason.PROTECTED);
+        }
+        return tooLarge(state) ? Result.refused(Reason.TOO_LARGE) : Result.ok();
     }
 
     /**
@@ -252,6 +267,14 @@ public final class PasteRules {
                 : "Not enough free space at the destination (" + mb + " MB more needed)";
     }
 
+    /** {@code detail}: what the network or the server said; null when it answered that the folder does not exist. */
+    public static String unreachableMessage(Context context, String detail) {
+        boolean ja = "ja".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage());
+        if (detail == null) return ja ? "SMB のフォルダが見つかりません" : "The SMB folder was not found";
+        return (ja ? "SMB のフォルダを開けません。接続を確かめてください\n" : "Cannot open the SMB folder. Check the connection\n")
+                + detail;
+    }
+
     /**
      * A short sentence for a refused paste (Japanese or English by the app's language). SAME_FOLDER uses the app's
      * own plurals {@code error_move_to_same_directory} when they can be found.
@@ -290,8 +313,12 @@ public final class PasteRules {
             case NO_SPACE:
                 return ja ? "貼り付け先の空き容量が足りません" : "Not enough free space at the destination";
             case SMB:
-                return ja ? "SMB への貼り付け・SMB からの切り取りは次の版で対応します"
-                        : "SMB is supported in a later version";
+                return ja ? "SMB にあるファイルの貼り付けにはまだ対応していません"
+                        : "Pasting files that are on SMB is not supported yet";
+            case SHARE_LIST:
+                return ja ? "共有フォルダを開いてから貼り付けてください" : "Open a shared folder first";
+            case UNREACHABLE:
+                return unreachableMessage(context, null);
             case ALL_TAB_DISABLED:
                 return ja ? "フォルダのタブを開いてください" : "Open a folder tab";
             case EMPTY:

@@ -13,6 +13,7 @@ import android.widget.Toast;
 import app.filesplus.extension.DiagLog;
 import app.filesplus.extension.browse.LocalFolders;
 
+import app.filesplus.extension.move.Destination;
 import app.filesplus.extension.move.DestinationHistory;
 import app.filesplus.extension.move.MoveQueue;
 import app.filesplus.extension.settings.SettingsPages;
@@ -87,14 +88,19 @@ final class SendTo {
                 request.state = new Clipboard.State(Clipboard.Mode.CUT, found.items, -request.token);
                 List<String> roots = new ArrayList<>();
                 for (File root : LocalFolders.roots(app)) roots.add(root.getPath());
-                List<File> folders = new ArrayList<>();
+                List<Destination> folders = new ArrayList<>();
                 List<String> labels = new ArrayList<>();
                 java.util.Set<String> seen = new java.util.HashSet<>();
-                for (File folder : DestinationHistory.existing()) {
-                    File canonical = canonical(folder);
+                for (Destination folder : DestinationHistory.existing()) {
+                    if (folder.remote()) {
+                        folders.add(folder);
+                        labels.add(folder.name(ja));
+                        continue;
+                    }
+                    File canonical = canonical(folder.folder());
                     // "/sdcard/X" and "/storage/emulated/0/X" are one folder: show it once.
                     if (!seen.add(canonical.getPath().toLowerCase(java.util.Locale.ROOT))) continue;
-                    folders.add(canonical);
+                    folders.add(Destination.of(canonical));
                     labels.add(SendLabels.row(canonical.getPath(), roots, ja));
                 }
                 int skipped = found.skipped;
@@ -118,7 +124,7 @@ final class SendTo {
     }
 
     /** Main thread: the recent folders plus "Choose another folder…", or the picker when there are none. */
-    private static void choose(Context app, Request request, WeakReference<Activity> weakHost, List<File> folders,
+    private static void choose(Context app, Request request, WeakReference<Activity> weakHost, List<Destination> folders,
                                List<String> labels, boolean ja) {
         if (sending != request) return;
         Activity host = alive(weakHost.get()) ? weakHost.get() : ForegroundActivity.current();
@@ -191,7 +197,7 @@ final class SendTo {
             done(request, null);
             return;
         }
-        send(context.getApplicationContext(), request, new File(path));
+        send(context.getApplicationContext(), request, Destination.of(new File(path)));
     }
 
     static void pickerCancelled(long token) {
@@ -199,7 +205,7 @@ final class SendTo {
     }
 
     /** The rules are checked again inside {@link MoveQueue#paste}, which also shows the result or refusal. */
-    private static void send(Context app, Request request, File folder) {
+    private static void send(Context app, Request request, Destination folder) {
         request.waitingForPicker = false;
         closeSelection(request);
         try {

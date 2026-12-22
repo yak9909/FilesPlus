@@ -69,6 +69,9 @@ public final class SmbClientFactory {
                 if (timing != null) timing.phase("resolve");
                 InetSocketAddress address = new InetSocketAddress(host, port);
                 if (timing != null) timing.phase("TCP connect");
+                // Every request waits for its answer: without this the last piece of each one is held back about
+                // 40 ms, until the server acknowledges the piece before it.
+                socket.setTcpNoDelay(true);
                 socket.connect(address, CONNECT_TIMEOUT_MS);
                 if (timing != null) timing.phase("negotiate");
             } catch (IOException | RuntimeException e) {

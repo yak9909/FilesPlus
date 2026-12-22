@@ -96,7 +96,7 @@ public final class JournalPaste {
         try {
             JournalTrash.move(fs, item, () -> {
                 host.checkSourceParent(item);
-                item.checkDestination();
+                item.checkCommitted();
                 item.checkSource();
             });
             item.sourceTrashed();

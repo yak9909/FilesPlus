@@ -76,9 +76,29 @@ public interface Fs {
         throw new IOException("Journal storage is unavailable: " + path);
     }
     void rename(String from, String to) throws IOException;
+
+    /**
+     * True when entries of this folder are published with {@link #renameNoReplace} alone. No placeholder is ever
+     * created there, so an entry at the final name always belongs to someone else until that rename succeeded.
+     */
+    default boolean exclusiveRename(String folder) { return false; }
+
+    /** Renames within one folder. Throws FileAlreadyExistsException when the name is taken, changing nothing. */
+    default void renameNoReplace(String from, String to) throws IOException {
+        throw new IOException("Exclusive rename is unavailable: " + to);
+    }
     void syncDirectory(String folder) throws IOException;
     /** Removes a non-directory entry itself, without following links. */
     void unlink(String path) throws IOException;
+
+    /** Removes the entry only while it is still {@code expected}. True when nothing of that name is left. */
+    default boolean unlinkUnchanged(String path, Stat expected) throws IOException {
+        Stat now = lstat(path);
+        if (now == null) return true;
+        if (!expected.unchanged(now)) return false;
+        unlink(path);
+        return true;
+    }
     void setMtime(String path, FileTime mtime) throws IOException;
 
     final class CrossDevice extends IOException {
@@ -87,6 +107,11 @@ public interface Fs {
 
     final class NoSpace extends IOException {
         public NoSpace(Throwable cause) { super("No space left on destination", cause); }
+    }
+
+    /** A rename whose outcome is unknown. Never repeated by the live paste: recovery looks at both names later. */
+    final class Uncertain extends IOException {
+        public Uncertain(String path, Throwable cause) { super("Publication outcome unknown: " + path, cause); }
     }
 
     final class SourceChanged extends IOException {

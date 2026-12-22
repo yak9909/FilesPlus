@@ -79,7 +79,12 @@ public class HookFs implements Fs {
     @Override public long freeSpace(String folder) throws IOException { return base.freeSpace(folder); }
     @Override public void appendJournal(String path, byte[] record) throws IOException { base.appendJournal(path, record); }
     @Override public void rename(String from, String to) throws IOException { base.rename(from, to); }
+    @Override public boolean exclusiveRename(String folder) { return base.exclusiveRename(folder); }
+    @Override public void renameNoReplace(String from, String to) throws IOException { base.renameNoReplace(from, to); }
     @Override public void syncDirectory(String folder) throws IOException { base.syncDirectory(folder); }
     @Override public void unlink(String path) throws IOException { base.unlink(path); }
+    @Override public boolean unlinkUnchanged(String path, Stat expected) throws IOException {
+        return base.unlinkUnchanged(path, expected);
+    }
     @Override public void setMtime(String path, FileTime mtime) throws IOException { base.setMtime(path, mtime); }
 }

@@ -8,7 +8,10 @@ import app.filesplus.extension.ModKit;
 import app.filesplus.extension.browse.Category;
 import app.filesplus.extension.browse.LocalFolders;
 import app.filesplus.extension.browse.Location;
+import app.filesplus.extension.move.Destination;
 import app.filesplus.extension.move.DestinationHistory;
+import app.filesplus.extension.smb.SmbPlaces;
+import app.filesplus.extension.smb.SmbRoots;
 import app.filesplus.extension.ui.ProtoNode;
 
 import java.io.File;
@@ -28,15 +31,28 @@ public final class PasteTarget {
 
     private final File folder;
     private final boolean smb;
+    /** With {@link #smb}: the place, or null where nothing can be put (the list of shares). */
+    private final Location server;
     private final boolean allTab;
     private final boolean needsPicker;
     private final boolean createIfMissing;
     private final List<File> roots;
 
+    private PasteTarget(Location server, List<File> roots) {
+        this.folder = null;
+        this.smb = true;
+        this.server = server;
+        this.allTab = false;
+        this.needsPicker = false;
+        this.createIfMissing = false;
+        this.roots = roots;
+    }
+
     private PasteTarget(File folder, boolean smb, boolean allTab, boolean needsPicker, boolean createIfMissing,
                         List<File> roots) {
         this.folder = folder;
         this.smb = smb;
+        this.server = null;
         this.allTab = allTab;
         this.needsPicker = needsPicker;
         this.createIfMissing = createIfMissing;
@@ -61,19 +77,30 @@ public final class PasteTarget {
         return new PasteTarget(folder, false, false, false, createIfMissing, null);
     }
 
-    /** A place on an SMB share or any other non-local place: never pastable until S9. */
     public static PasteTarget ofLocation(Location location) {
         if (location == null) return new PasteTarget(null, false, false, false, false, null);
-        if (location.isSmb()) return nonLocal();
+        if (location.isSmb()) return new PasteTarget(location, null);
         return ofFolder(location.file());
     }
 
-    static PasteTarget nonLocal() {
-        return new PasteTarget(null, true, false, false, false, null);
+    /** Same for a server, with explicit volume roots for the sources. For tests. */
+    static PasteTarget ofServer(Location location, List<File> volumeRoots) {
+        return new PasteTarget(location, new ArrayList<>(volumeRoots));
     }
 
+    public static PasteTarget of(Destination destination, boolean createIfMissing) {
+        return destination.remote() ? new PasteTarget(destination.server(), null)
+                : ofFolder(destination.folder(), createIfMissing);
+    }
+
+    static PasteTarget nonLocal() {
+        return new PasteTarget(null, null);
+    }
+
+    /** The storage browser's folder. No network, also for a server. */
     static PasteTarget ofStorageFolder(byte[] folder) {
         if (folder == null) return ofFolder(null);
+        if (SmbRoots.isFolder(folder)) return new PasteTarget(SmbPlaces.ofFolder(folder), null);
         ClipSources.Source source = ClipSources.folder(ProtoNode.decode(folder));
         return source.local() ? ofFolder(new File(source.path)) : nonLocal();
     }
@@ -89,7 +116,7 @@ public final class PasteTarget {
         File last = null;
         try {
             if (ALL_TAB_DEFAULT.equals(setting)) defaultFolder = defaultFolder(category);
-            else if (ALL_TAB_LAST.equals(setting)) last = DestinationHistory.last();
+            else if (ALL_TAB_LAST.equals(setting)) last = DestinationHistory.lastLocal();
         } catch (Throwable t) {
             DiagLog.e("clip", "Cannot resolve the All tab target", t);
         }
@@ -124,6 +151,12 @@ public final class PasteTarget {
     public File folder() { return folder; }
 
     public boolean isSmb() { return smb; }
+
+    /** The place on a server; null for the device and for a list of shares. */
+    public Location server() { return server; }
+
+    /** Where the paste goes, or null when there is no such folder yet. */
+    Destination destination() { return smb ? Destination.of(server) : Destination.of(folder); }
 
     public boolean isAllTab() { return allTab; }
 
