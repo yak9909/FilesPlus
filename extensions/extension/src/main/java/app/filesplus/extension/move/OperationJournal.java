@@ -272,7 +272,8 @@ public final class OperationJournal {
                 if (item.recoveryAt <= marker) continue;
                 newest = Math.max(newest, item.recoveryAt);
                 if ("ROLLED_BACK".equals(item.recovery)) rolledBack++;
-                else if ("PENDING_VOLUME".equals(item.recovery)) pending++;
+                // A server that is off is ordinary, and its items end by themselves once it answers: Diagnostics only.
+                else if ("PENDING_VOLUME".equals(item.recovery)) pending += RoutedFs.isRemote(job.volume) ? 0 : 1;
                 else if ("NEEDS_ATTENTION".equals(item.recovery) || "RETRY".equals(item.recovery)
                         || "FAILED".equals(item.recovery)) attention++;
             }
