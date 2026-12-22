@@ -301,7 +301,12 @@ final class SmbReadAhead {
         // Closing asks the server, and a dead one answers only with a timeout.
         Thread closer = new Thread(old::close, "filesplus-smb-close");
         closer.setDaemon(true);
-        closer.start();
+        try {
+            closer.start();
+        } catch (Throwable t) {
+            // No memory for another thread: the file must still be closed.
+            old.close();
+        }
         return load(fresh, index);
     }
 
@@ -332,7 +337,10 @@ final class SmbReadAhead {
             closed = true;
             dropQueued();
         }
-        readerClosed();
-        source.close();
+        try {
+            readerClosed();
+        } finally {
+            source.close();
+        }
     }
 }
