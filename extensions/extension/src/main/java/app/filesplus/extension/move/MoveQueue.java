@@ -514,8 +514,11 @@ public final class MoveQueue {
                 try {
                     free = freeSpace(dest);
                 } catch (IOException e) {
-                    // Nothing was started: an item left as planned would show up later as an interrupted paste.
-                    for (Journal.Item item : paste.record.items) OperationJournal.fail(item, "DESTINATION_UNAVAILABLE");
+                    // Nothing was started, so there is nothing to look at on the server that just went away. An item
+                    // left as planned would show up later as an interrupted paste.
+                    for (Journal.Item item : paste.record.items) {
+                        if (!item.phase.terminal()) item.fail("DESTINATION_UNAVAILABLE");
+                    }
                     throw e;
                 }
                 long missingBytes = JobSize.missingBytes(free, copyBytes);
