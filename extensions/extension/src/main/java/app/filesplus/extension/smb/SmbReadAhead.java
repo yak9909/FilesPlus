@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -49,6 +50,7 @@ final class SmbReadAhead {
     private static final AtomicLong AHEAD = new AtomicLong();
     private static final AtomicLong BYTES = new AtomicLong();
     private static int openReaders;
+    private static ScheduledFuture<?> clearing;
     private static volatile String lastFirstRead = "-";
 
     private static ScheduledThreadPoolExecutor pool() {
@@ -59,6 +61,7 @@ final class SmbReadAhead {
         });
         pool.setKeepAliveTime(30, TimeUnit.SECONDS);
         pool.allowCoreThreadTimeOut(true);
+        pool.setRemoveOnCancelPolicy(true);
         return pool;
     }
 
@@ -71,11 +74,13 @@ final class SmbReadAhead {
 
     private static synchronized void readerOpened() {
         openReaders++;
+        if (clearing != null) clearing.cancel(false);
+        clearing = null;
     }
 
     private static synchronized void readerClosed() {
         if (--openReaders == 0) {
-            POOL.schedule(() -> {
+            clearing = POOL.schedule(() -> {
                 synchronized (SmbReadAhead.class) {
                     if (openReaders == 0) CACHE.clear();
                 }
@@ -135,6 +140,7 @@ final class SmbReadAhead {
     private boolean closed;
 
     // Only the reading thread uses these.
+    /** The end of what was read in order. */
     private long next = -1;
     private long inOrder;
     private boolean answered;
@@ -155,6 +161,7 @@ final class SmbReadAhead {
         boolean dropped;
         boolean done;
         byte[] data;
+        Source used;
 
         Fetch(long index) {
             this.index = index;
@@ -165,10 +172,11 @@ final class SmbReadAhead {
             synchronized (fetches) {
                 if (dropped) return;
                 started = true;
+                used = source;
             }
             byte[] loaded = null;
             try {
-                loaded = load(source, index);
+                loaded = load(used, index);
             } catch (Throwable ignored) {
                 // The reader asks for the block itself when it gets there, and reports the failure then.
             }
@@ -207,17 +215,19 @@ final class SmbReadAhead {
     private void plan(long offset, int length) {
         // The kernel's own read-ahead may skip or repeat a little.
         boolean sequential = next >= 0 && offset >= next - BLOCK && offset <= next + BLOCK;
-        inOrder = sequential ? inOrder + length : length;
-        next = offset + length;
+        // Only bytes not seen before count: reading a header again and again is not reading on.
+        long end = offset + length;
+        inOrder = sequential ? inOrder + Math.max(0, end - Math.max(offset, next)) : length;
+        next = sequential ? Math.max(next, end) : end;
         long first = (next + BLOCK - 1) / BLOCK;
         long ahead = inOrder <= SEQUENTIAL_START ? 0 : Math.min(MAX_AHEAD, 2 * ((inOrder + BLOCK - 1) / BLOCK));
-        long end = Math.min(first + ahead, (size + BLOCK - 1) / BLOCK);
+        long last = Math.min(first + ahead, (size + BLOCK - 1) / BLOCK);
         synchronized (fetches) {
             if (closed) return;
             if (!sequential) dropQueued();
             // The blocks of this read itself are fetched side by side with the ones after it.
             long begin = ahead == 0 ? first : offset / BLOCK;
-            for (long index = begin; index < end; index++) {
+            for (long index = begin; index < last; index++) {
                 if (fetches.containsKey(index) || cache.contains(key(index))) continue;
                 Fetch fetch = new Fetch(index);
                 fetches.put(index, fetch);
@@ -242,11 +252,15 @@ final class SmbReadAhead {
             HITS.incrementAndGet();
             return cached;
         }
+        boolean lost = false;
         synchronized (fetches) {
             Fetch fetch = fetches.get(index);
             if (fetch != null && !fetch.started) {
                 // Still behind other work: fetch it here instead.
                 fetch.dropped = true;
+                fetches.remove(index);
+            } else if (fetch != null && fetch.used != source) {
+                // Asked on a handle that was given up since: its answer may take a whole timeout.
                 fetches.remove(index);
             } else if (fetch != null) {
                 WAITS.incrementAndGet();
@@ -257,28 +271,38 @@ final class SmbReadAhead {
                     throw new IOException("Interrupted", e);
                 }
                 if (fetch.data != null) return fetch.data;
+                // It may have failed after a long timeout: asking the same handle again could cost another one.
+                lost = fetch.used == source;
             }
         }
         // It may have arrived between the two looks above.
         cached = cache.get(key(index));
         if (cached != null) return cached;
         DIRECT.incrementAndGet();
-        Source used = source;
-        try {
-            return load(used, index);
-        } catch (IOException | RuntimeException first) {
-            // The server may have dropped the connection or the handle (long pause): once more on a new one.
-            Source fresh;
+        IOException failure = null;
+        if (!lost) {
             try {
-                fresh = opener.open();
-            } catch (IOException | RuntimeException e) {
-                first.addSuppressed(e);
-                throw first;
+                return load(source, index);
+            } catch (IOException e) {
+                failure = e;
             }
-            source = fresh;
-            used.close();
-            return load(fresh, index);
         }
+        // The server may have dropped the connection or the handle (long pause): once more on a new one.
+        Source fresh;
+        try {
+            fresh = opener.open();
+        } catch (IOException | RuntimeException e) {
+            if (failure == null) throw e;
+            failure.addSuppressed(e);
+            throw failure;
+        }
+        Source old = source;
+        source = fresh;
+        // Closing asks the server, and a dead one answers only with a timeout.
+        Thread closer = new Thread(old::close, "filesplus-smb-close");
+        closer.setDaemon(true);
+        closer.start();
+        return load(fresh, index);
     }
 
     private byte[] load(Source from, long index) throws IOException {

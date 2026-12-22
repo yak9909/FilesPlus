@@ -195,11 +195,15 @@ public final class SmbVfs {
     /** Opens a file for sequential reading starting at the byte offset (an offset read, nothing is skipped over the wire). */
     public InputStream openRead(String path, long offset) throws IOException {
         if (offset < 0) throw new IllegalArgumentException("Negative offset");
-        return new ReadStream(openFile(path), offset);
+        return new ReadStream(openFile(path, false), offset);
     }
 
     /** Opens a file for reads at any offset; its size and time come from the same handle. */
     ReadFile openFile(String path) throws IOException {
+        return openFile(path, true);
+    }
+
+    private ReadFile openFile(String path, boolean describe) throws IOException {
         String p = SmbPath.normalize(path);
         if (p.isEmpty()) throw new IllegalArgumentException("Not a file");
         Target target = resolve(p);
@@ -212,7 +216,8 @@ public final class SmbVfs {
             try {
                 file = share.openFile(SmbPath.toSmb(target.path), EnumSet.of(AccessMask.GENERIC_READ), null,
                         SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null);
-                return new ReadFile(connection, p, target.share, share, file, file.getFileInformation());
+                return new ReadFile(connection, p, target.share, share, file,
+                        describe ? file.getFileInformation() : null);
             } catch (RuntimeException e) {
                 if (file != null) file.closeSilently();
                 SmbSessionPool.release(connection.id, target.share, share);
@@ -225,6 +230,11 @@ public final class SmbVfs {
                     SmbSessionPool.invalidate(connection.id, target.share, share);
                     continue;
                 }
+                throw e;
+            } catch (Error e) {
+                // Out of memory, for one: the app may live on, so the server must not keep the file open.
+                if (file != null) file.closeSilently();
+                SmbSessionPool.release(connection.id, target.share, share);
                 throw e;
             }
         }
@@ -415,6 +425,7 @@ public final class SmbVfs {
 
     /** An open file: reads at any offset from any thread, and releases the share when closed. */
     static final class ReadFile implements SmbReadAhead.Source {
+        /** Size and version are only known when the file was opened with its description. */
         final long size;
         /** Changes when the file is replaced or rewritten; names its blocks in the read cache. */
         final String version;
@@ -430,9 +441,16 @@ public final class SmbVfs {
             this.shareName = shareName;
             this.share = share;
             this.file = file;
+            if (info == null) {
+                size = -1;
+                version = null;
+                return;
+            }
             size = info.getStandardInformation().getEndOfFile();
             version = connection.id + '\n' + connection.targetKey() + '\n' + path + '\n' + size + '\n'
                     + info.getBasicInformation().getLastWriteTime().getWindowsTimeStamp() + '\n'
+                    // Also moves when a program puts the write time back after editing.
+                    + info.getBasicInformation().getChangeTime().getWindowsTimeStamp() + '\n'
                     + info.getInternalInformation().getIndexNumber();
         }
 

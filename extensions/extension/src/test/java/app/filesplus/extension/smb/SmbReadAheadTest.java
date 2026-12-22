@@ -17,7 +17,7 @@ public final class SmbReadAheadTest {
         System.out.println((ok ? "PASS " : "FAIL ") + name);
     }
 
-    private static final class Remote implements SmbReadAhead.Source {
+    private static class Remote implements SmbReadAhead.Source {
         final byte[] data;
         final long delayMs;
         final AtomicInteger requests = new AtomicInteger();
@@ -58,6 +58,14 @@ public final class SmbReadAheadTest {
         @Override
         public void close() {
             closed = true;
+        }
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
         }
     }
 
@@ -131,18 +139,29 @@ public final class SmbReadAheadTest {
         settle(remote);
         check("jumping around reads nothing ahead", remote.requests.get() == 2 * 20);
         r.close();
+        remote = new Remote(bytes(40 * B), 0);
+        r = reader(remote, "again", new SmbReadAhead.Cache(64L * B));
+        for (int i = 0; i < 100; i++) r.read(i % 3 * 8192, new byte[16384], 16384);
+        settle(remote);
+        check("reading the same place again reads nothing ahead", remote.requests.get() == 2);
+        r.close();
     }
 
     private static void parallel() throws Exception {
         byte[] data = bytes(64 * B);
         Remote remote = new Remote(data, 20);
         SmbReadAhead r = reader(remote, "parallel", new SmbReadAhead.Cache(128L * B));
+        // Sleeping takes longer than asked on some machines, so the limit comes from this one.
         long start = System.nanoTime();
+        for (int i = 0; i < 16; i++) remote.readAt(0, new byte[1], 0, 1);
+        long serial = (System.nanoTime() - start) / 1_000_000 * (2 * 64 / 16);
+        remote.requests.set(0);
+        start = System.nanoTime();
         boolean ok = true;
         for (int at = 0; at < data.length; at += B) ok &= same(r, data, at, B);
         long ms = (System.nanoTime() - start) / 1_000_000;
-        // One at a time: 64 blocks * 2 answers * 20 ms = 2560 ms.
-        check("in order is parallel: " + ms + " ms, at most " + remote.most.get() + " at once", ok && ms < 1500
+        check("in order is parallel: " + ms + " ms instead of " + serial + ", at most " + remote.most.get() + " at once",
+                ok && ms < serial / 2
                 && remote.most.get() > 2 && remote.most.get() <= 5);
         check("every block was read once", remote.requests.get() == 2 * 64);
         r.close();
@@ -173,10 +192,11 @@ public final class SmbReadAheadTest {
         r.read(0, new byte[B], B);
         r.read(B, new byte[B], B);
         r.read(2L * B, new byte[B], B);
-        long start = System.nanoTime();
+        int before = slow.requests.get();
         ok = same(r, data, 35L * B, 4096);
-        long ms = (System.nanoTime() - start) / 1_000_000;
-        check("a jump is not held up by the old place: " + ms + " ms", ok && ms < 150);
+        int during = slow.requests.get() - before;
+        // Its own two answers, and at most what the four threads were in the middle of.
+        check("a jump is not held up by the old place: " + during + " requests", ok && during <= 2 + 2 * 4);
         settle(slow);
         check("queued blocks are dropped: " + slow.requests.get() + " requests", slow.requests.get() <= 2 * (3 + 6 + 6 + 1));
         r.close();
@@ -186,7 +206,11 @@ public final class SmbReadAheadTest {
         byte[] data = bytes(20 * B);
         Remote flaky = new Remote(data, 0);
         flaky.failFetches = true;
-        SmbReadAhead r = reader(flaky, "flaky", new SmbReadAhead.Cache(64L * B));
+        SmbReadAhead r = new SmbReadAhead("flaky", data.length, flaky, () -> {
+            Remote other = new Remote(data, 0);
+            other.failFetches = true;
+            return other;
+        }, new SmbReadAhead.Cache(64L * B));
         boolean ok = true;
         for (int at = 0; at < data.length; at += B) ok &= same(r, data, at, B);
         check("failed fetches fall back to a direct read", ok);
@@ -203,10 +227,36 @@ public final class SmbReadAheadTest {
         settle(dead);
         dead.broken = true;
         for (int at = 10 * B; at < data.length; at += B) ok &= same(r, data, at, B);
-        check("a lost connection is opened again once", ok && opens.get() == 1 && dead.closed);
+        check("a lost connection is opened again once", ok && opens.get() == 1);
         settle(again);
+        for (int i = 0; i < 200 && !dead.closed; i++) sleep(10); // Closed on a thread of its own.
+        check("the lost file is closed", dead.closed);
         r.close();
         check("the new file is closed", again.closed);
+
+        // The server is gone without a word: a request fails after a long time, and so does closing the old file.
+        Remote silent = new Remote(data, 0) {
+            @Override public int readAt(long offset, byte[] buffer, int start, int length) throws IOException {
+                if (broken) sleep(400);
+                return super.readAt(offset, buffer, start, length);
+            }
+            @Override public void close() {
+                sleep(1500);
+                super.close();
+            }
+        };
+        Remote back = new Remote(data, 0);
+        r = new SmbReadAhead("silent", data.length, silent, () -> back, new SmbReadAhead.Cache(64L * B));
+        ok = same(r, data, 0, B);
+        settle(silent);
+        silent.broken = true;
+        long start = System.nanoTime();
+        for (int at = B; at < 12 * B; at += B) ok &= same(r, data, at, B);
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        check("a silent server costs one timeout: " + ms + " ms", ok && ms < 750);
+        r.close();
+        Thread.sleep(1700);
+        check("the old file is closed in the background", silent.closed);
 
         Remote gone = new Remote(data, 0);
         r = reader(gone, "gone", new SmbReadAhead.Cache(64L * B));
