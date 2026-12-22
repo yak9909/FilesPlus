@@ -3,6 +3,7 @@
 # Catches VerifyError crashes (e.g. bad branch targets in injected smali) that patch application alone does not.
 #
 # usage: bash scripts/emu-verify.sh [<absolute path to .mpp>]   (default: newest patches/build/libs/*.mpp)
+# KEEP_ABI=x86_64 keeps the libVLC libraries of a test bundle built with -PvlcAbis=armeabi-v7a,x86_64.
 # Needs: emulator running (emulator -avd fp31 -no-snapshot -no-audio -gpu swiftshader_indirect),
 #        build/emu/morphe-desktop-*-all.jar (gh release download -R MorpheApp/morphe-cli -p '*.jar').
 # Prints the number of rejected methods (must be 0) and lists them.
@@ -22,7 +23,7 @@ CLI=$(ls morphe-desktop-*-all.jar | tail -1)
     -alias emu -keyalg RSA -validity 10000 -dname "CN=emu" >/dev/null 2>&1
 rm -rf tmp
 # The emulator has no 32-bit ARM translation: drop the app's armeabi-v7a libs (only small helpers).
-"$J/java" -jar "$CLI" patch -p "$MPP" --striplibs=arm64-v8a --unsigned -o emu-unsigned.apk -t tmp files.apkm > emu-patch.log 2>&1
+"$J/java" -jar "$CLI" patch -p "$MPP" --striplibs="${KEEP_ABI:-arm64-v8a}" --unsigned -o emu-unsigned.apk -t tmp files.apkm > emu-patch.log 2>&1
 echo "Applied: $(grep -c 'INFO: Applied' emu-patch.log)"
 BT=$(ls -d "$SDK/build-tools/"* | tail -1)
 "$BT/apksigner.bat" sign --ks emu.keystore --ks-pass pass:android --out emu.apk emu-unsigned.apk
