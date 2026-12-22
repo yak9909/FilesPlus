@@ -21,7 +21,8 @@ final class SmbReadAhead {
     /** Reading ahead starts once this much was read in order: a look at a header fetches nothing extra. */
     static final int SEQUENTIAL_START = 64 * 1024;
     static final int MAX_AHEAD = 16;
-    private static final int THREADS = 6;
+    /** Few, so that on a slow network a jump does not wait long for blocks of the old place. */
+    private static final int THREADS = 4;
     private static final long CACHE_IDLE_SEC = 120;
 
     /** An open remote file. Reads may come from several threads at once. */
