@@ -30,7 +30,6 @@ import app.filesplus.extension.settings.SettingsHooks;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.InputStream;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicLong;
@@ -190,6 +189,7 @@ public final class SmbDocumentsProvider extends DocumentsProvider {
         Throwable error = null;
         long size = 0;
         HandlerThread thread = null;
+        SmbReadAhead file = null;
         try {
             if (!"r".equals(mode)) throw readOnly();
             requireBackgroundThread();
@@ -199,22 +199,33 @@ public final class SmbDocumentsProvider extends DocumentsProvider {
             timing.target(pathTag);
             if (id.isRoot()) throw new FileNotFoundException("Not a file");
             SmbConnection c = connection(id);
-            SmbEntry entry = SmbVfs.of(c).stat(id.path);
-            if (entry.isDir) throw new FileNotFoundException("Not a file");
+            // A folder is refused by the server here. The handle also tells the size, so nothing is asked twice.
+            SmbVfs vfs = SmbVfs.of(c);
+            SmbVfs.ReadFile opened = vfs.openFile(id.path);
+            long length = opened.size;
+            file = new SmbReadAhead(opened.version, length, opened, () -> {
+                SmbVfs.ReadFile again = vfs.openFile(id.path);
+                if (again.version.equals(opened.version)) return again;
+                again.close();
+                throw new IOException("The file changed on the server");
+            }, SmbReadAhead.CACHE);
 
             thread = new ProxyThread();
             thread.start();
             StorageManager storage = getContext().getSystemService(StorageManager.class);
-            ProxyReader reader = new ProxyReader(SmbVfs.of(c), id.path, pathTag, entry.size, thread);
+            ProxyReader reader = new ProxyReader(file, pathTag, length, thread);
             ParcelFileDescriptor fd = storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, reader,
                     new Handler(thread.getLooper()));
             reader.fdOpened();
-            size = entry.size;
-            thread = null; // Owned by the reader now; it quits the thread in onRelease.
+            size = length;
+            // Owned by the reader now: onRelease closes the file and quits the thread.
+            thread = null;
+            file = null;
             return fd;
         } catch (Throwable t) {
             error = t;
             if (thread != null) thread.quit();
+            if (file != null) file.close();
             throw fail(t);
         } finally {
             timing.finish("bytes=" + size, error);
@@ -315,21 +326,17 @@ public final class SmbDocumentsProvider extends DocumentsProvider {
         }
     }
 
-    /** Serves reads of one file to the kernel through SmbVfs; runs on its own handler thread. */
+    /** Serves reads of one file to the kernel through SmbReadAhead; runs on its own handler thread. */
     private static final class ProxyReader extends ProxyFileDescriptorCallback {
-        private final SmbVfs vfs;
-        private final String path;
+        private final SmbReadAhead file;
         private final String pathTag;
         private final long size;
         private final HandlerThread thread;
-        private InputStream stream;
-        private long position;
         private boolean opened;
         private boolean released;
 
-        ProxyReader(SmbVfs vfs, String path, String pathTag, long size, HandlerThread thread) {
-            this.vfs = vfs;
-            this.path = path;
+        ProxyReader(SmbReadAhead file, String pathTag, long size, HandlerThread thread) {
+            this.file = file;
             this.pathTag = pathTag;
             this.size = size;
             this.thread = thread;
@@ -359,25 +366,10 @@ public final class SmbDocumentsProvider extends DocumentsProvider {
             Throwable error = null;
             int total = 0;
             try {
-                if (offset >= size) return 0;
-                if (stream == null || offset < position) {
-                    closeStream();
-                    stream = vfs.openRead(path, offset);
-                } else if (offset > position) {
-                    stream.skip(offset - position); // SmbVfs streams skip by moving the offset only.
-                }
-                position = offset;
-                int wanted = (int) Math.min(length, size - offset);
-                while (total < wanted) {
-                    int count = stream.read(data, total, wanted - total);
-                    if (count <= 0) break;
-                    total += count;
-                }
-                position += total;
+                total = file.read(offset, data, length);
                 return total;
             } catch (Throwable t) {
                 error = t;
-                closeStream();
                 throw new ErrnoException("onRead", OsConstants.EIO);
             } finally {
                 timing.finishRead(offset, total, error);
@@ -391,7 +383,7 @@ public final class SmbDocumentsProvider extends DocumentsProvider {
             Throwable error = null;
             try {
                 fdReleased();
-                closeStream();
+                file.close();
             } catch (Throwable t) {
                 error = t;
             } finally {
@@ -401,17 +393,6 @@ public final class SmbDocumentsProvider extends DocumentsProvider {
                     if (error == null) error = t;
                 }
                 timing.finish("fd released", error);
-            }
-        }
-
-        private void closeStream() {
-            InputStream s = stream;
-            stream = null;
-            if (s == null) return;
-            try {
-                s.close();
-            } catch (IOException ignored) {
-                // Nothing useful to report on close.
             }
         }
     }
