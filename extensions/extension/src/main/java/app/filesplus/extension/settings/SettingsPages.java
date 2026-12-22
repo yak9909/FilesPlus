@@ -157,7 +157,8 @@ public final class SettingsPages {
     private static boolean hasItems(String id) {
         return "tabs".equals(id) || "skip".equals(id) || "clipboard".equals(id)
                 || ("preview".equals(id) && (PreviewHooks.longPressInstalled()
-                        || app.filesplus.extension.media.gif.GifHooks.installed()))
+                        || app.filesplus.extension.media.gif.GifHooks.installed()
+                        || app.filesplus.extension.media.vlc.VlcHooks.installed()))
                 || ("switch".equals(id) && ViewSwitch.installed()) || "smb".equals(id)
                 || ("storage".equals(id) && StorageGridColumns.installed())
                 || ("thumbs".equals(id) && VideoThumbHooks.installed())
@@ -218,6 +219,7 @@ public final class SettingsPages {
                                     "Opens animated GIFs on the video page, with seeking and playback speed."),
                             ModSettings.PREVIEW_GIF_AS_VIDEO, ModSettings.DEFAULT_PREVIEW_GIF_AS_VIDEO);
                 }
+                if (app.filesplus.extension.media.vlc.VlcHooks.installed()) playbackEngine();
                 break;
             case "clipboard": clipboard(); break;
             case "switch": if (ViewSwitch.installed()) viewSwitch(); break;
@@ -257,6 +259,30 @@ public final class SettingsPages {
 
     private void link(Object group, String id, String title) {
         row(group, title, null, () -> open(activity, id));
+    }
+
+    /** The video page's player and where its library comes from (DESIGN 5.5.1). */
+    private void playbackEngine() {
+        String title = tr("再生エンジン", "Playback engine");
+        java.util.List<String> values = java.util.Arrays.asList("auto", "original", "vlc");
+        String[] labels = {
+                tr("自動（4K などの大きな動画と、再生できない動画だけ VLC）",
+                        "Automatic (VLC only for 4K and other large videos, and videos that fail to play)"),
+                tr("常に元のプレイヤー", "Always the original player"),
+                tr("常に VLC", "Always VLC")
+        };
+        Supplier<Integer> selected = () -> Math.max(0, values.indexOf(ModSettings.mediaEngine()));
+        Object pref = preference(title, labels[selected.get()]);
+        bridge.setKey(pref, ModSettings.MEDIA_ENGINE);
+        bridge.setClick(pref, listener(bridge.clickType(), () -> choices(title, labels, selected.get(), which -> {
+            ModSettings.setMediaEngine(values.get(which));
+            bridge.setSummary(pref, labels[which]);
+        })));
+        bridge.addTo(screen, pref);
+        row(screen, tr("libVLC のライセンス", "libVLC licence"),
+                tr("libVLC（VideoLAN）を GNU LGPL 2.1 以降の条件で使っています。ソース: ",
+                        "Uses libVLC by VideoLAN under the GNU LGPL, version 2.1 or later. Source: ")
+                        + "https://code.videolan.org/videolan/libvlcjni", null);
     }
 
     private void clipboard() {
@@ -598,6 +624,8 @@ public final class SettingsPages {
                         ? tr("適用済み", "Installed") : tr("未適用", "Not installed"), null);
         row(screen, tr("GIF を動画として再生", "GIF as video"),
                 app.filesplus.extension.media.gif.GifHooks.summary(japanese), null);
+        row(screen, tr("再生エンジン（VLC）", "Playback engine (VLC)"),
+                app.filesplus.extension.media.vlc.VlcHooks.summary(japanese), null);
         row(screen, tr("圧縮ファイルのフック", "Archives filter hooks"),
                 app.filesplus.extension.browse.ArchiveFilter.installed()
                         ? tr("適用済み", "Installed") : tr("未適用", "Not installed"), null);

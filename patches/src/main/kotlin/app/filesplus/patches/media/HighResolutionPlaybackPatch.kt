@@ -26,8 +26,6 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 private const val HOOKS = "${Constants.EXT}media/MediaHooks;"
 private const val LISTENER = "${Constants.EXT}media/PlaybackListener;"
 private const val EXO_PLAYER = "Landroidx/media3/exoplayer/ExoPlayer;"
-private const val VIDEO_VIEW =
-    "Lcom/google/android/apps/nbu/files/mediaconsumption/videoplayer/VideoPlayerView;"
 
 private val previewInit = fingerprint {
     strings("bufferForPlaybackMs", "maxBufferMs")

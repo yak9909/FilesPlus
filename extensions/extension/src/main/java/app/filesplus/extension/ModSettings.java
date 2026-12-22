@@ -106,6 +106,23 @@ public final class ModSettings {
         return getBool(SKIP_REWIND_TO_START, DEFAULT_SKIP_REWIND_TO_START);
     }
 
+    /** The video page's player: "auto", "original" or "vlc" (DESIGN 5.5.1). */
+    public static final String MEDIA_ENGINE = "media.engine";
+
+    public static String mediaEngine() {
+        try {
+            SharedPreferences p = prefs();
+            return p == null ? "auto" : p.getString(MEDIA_ENGINE, "auto");
+        } catch (Throwable t) {
+            return "auto";
+        }
+    }
+
+    public static void setMediaEngine(String value) {
+        SharedPreferences p = prefs();
+        if (p != null) p.edit().putString(MEDIA_ENGINE, value).apply();
+    }
+
     public static String pasteAllTab() {
         try {
             SharedPreferences p = prefs();

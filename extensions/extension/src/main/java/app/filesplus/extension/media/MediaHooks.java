@@ -122,6 +122,7 @@ public final class MediaHooks {
 
     public static void onPlayerError(Throwable error, int code) {
         try {
+            app.filesplus.extension.media.vlc.VlcHooks.onPlayerError(code);
             String message = error == null ? "null" : String.valueOf(error.getMessage());
             String exceeded = code == 4004 || message.contains("NO_EXCEEDS_CAPABILITIES")
                     ? "true" : message.contains("format_supported=") ? "false" : "unknown";
