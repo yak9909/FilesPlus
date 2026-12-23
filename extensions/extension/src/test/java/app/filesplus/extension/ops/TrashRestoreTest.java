@@ -56,10 +56,22 @@ public final class TrashRestoreTest {
         final Set<String> far = new HashSet<>();
         Runnable race;
         int lists;
+        final List<String> steps = new ArrayList<>();
+        String badSync;
+        String badRmdir;
+        @Override public void syncDirectory(String folder) throws IOException {
+            steps.add("sync " + folder);
+            if (folder.equals(badSync)) throw new IOException("sync");
+        }
+        @Override public void rmdir(String path) throws IOException {
+            if (path.equals(badRmdir)) throw new IOException("rmdir");
+            super.rmdir(path);
+        }
         @Override public void rename(String from, String to) throws IOException {
             String name = from.substring(from.lastIndexOf('/') + 1);
             if (broken.contains(name)) throw new IOException("broken " + name);
             if (far.remove(name)) throw new Fs.CrossDevice(null);
+            steps.add("rename");
             super.rename(from, to);
         }
         @Override public List<String> list(String folder, int limit) {
@@ -331,7 +343,29 @@ public final class TrashRestoreTest {
                 && fs.has(to + "/b.jpg"));
         check("leftover: a restored empty file stays", !TrashRestore.clearLeftover(fs, from + "/gone.jpg", to + "/b.jpg", now)
                 && fs.has(to + "/b.jpg"));
+        fs.touch(to + "/b.jpg", now + 60_000);
+        check("leftover: a much newer empty file stays", !TrashRestore.clearLeftover(fs, from + "/b.jpg", to + "/b.jpg", now)
+                && fs.has(to + "/b.jpg"));
         check("leftover: nothing there", !TrashRestore.clearLeftover(fs, from + "/b.jpg", to + "/none", now));
+
+        fs = odd();
+        out = part(fs, new Moves(fs), "a.jpg", "b.jpg");
+        check("sync: once per folder, the new place first", out.gone.size() == 2
+                && fs.steps.equals(Arrays.asList("rename", "rename", "sync " + to, "sync " + from)));
+        fs = odd();
+        fs.badSync = to;
+        out = part(fs, new Moves(fs), "a.jpg");
+        check("sync: not counted as restored when it fails", out.gone.isEmpty() && out.error != null);
+
+        fs = odd();
+        fs.dirs(to + "/sub");
+        fs.dirs(from + "/zz");
+        fs.file(from + "/zz/z.jpg", "z");
+        fs.dirs(to + "/zz");
+        fs.badRmdir = from + "/sub";
+        out = part(fs, new Moves(fs), "");
+        check("merge: a folder that fails does not stop the next", fs.has(to + "/zz/z.jpg") && out.error != null
+                && out.gone.isEmpty());
 
         fs = odd();
         for (int i = 0; i < 300; i++) fs.file(from + "/f" + i, "x");

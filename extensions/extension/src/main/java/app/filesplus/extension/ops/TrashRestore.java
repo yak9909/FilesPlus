@@ -16,6 +16,9 @@ import java.util.Set;
  * be moved stays in the trash.
  */
 public final class TrashRestore {
+    /** An empty file is made right after its note; slow storage may take a while. */
+    private static final long LEFTOVER_SLACK_MS = 10_000;
+
     private TrashRestore() {}
 
     /** Moves siblings into {@code folder}, keeping both on a clash. What it could not move is still in its place. */
@@ -35,6 +38,10 @@ public final class TrashRestore {
         public final List<String> to = new ArrayList<>();
         /** The first item that failed and stayed; the others went on. */
         public IOException error;
+        /** The renames may not be on the disk yet, so nothing counts as restored. */
+        private boolean unsynced;
+
+        private void failed(IOException e) { if (error == null) error = e; }
     }
 
     /** Null when {@code path} is the entry's item or something inside it, else the reason it cannot be restored. */
@@ -76,6 +83,7 @@ public final class TrashRestore {
      */
     public static void back(Fs fs, List<String> sources, String folder, Mover mover, Outcome outcome) throws IOException {
         back(fs, sources, folder, mover, 0, outcome);
+        if (outcome.unsynced) return;
         for (String source : sources) if (left(fs, source)) outcome.gone.add(source);
     }
 
@@ -130,11 +138,13 @@ public final class TrashRestore {
 
     /**
      * A restore was cut short after {@link Mover#reserving} at {@code at}: removes the empty file it left, when it is
-     * still empty, not older than that moment, and its source is still in the trash. True when it was removed.
+     * still empty, from that moment, and its source is still in the trash. True when it was removed.
      */
     public static boolean clearLeftover(Fs fs, String source, String target, long at) throws IOException {
         if (fs.lstat(source) == null) return false;
-        if (!Recovery.matchesPlaceholder(fs, target, fs.lstat(target), null, at, true, false)) return false;
+        Fs.Stat stat = fs.lstat(target);
+        if (!Recovery.matchesPlaceholder(fs, target, stat, null, at, true, false)
+                || stat.mtime.toMillis() > at + LEFTOVER_SLACK_MS) return false;
         fs.unlink(target);
         return true;
     }
@@ -158,6 +168,7 @@ public final class TrashRestore {
             else moves.add(source);
         }
         if (!renames.isEmpty()) {
+            int before = outcome.from.size();
             Set<String> taken = new HashSet<>();
             for (String name : fs.list(folder)) taken.add(name.toLowerCase(Locale.ROOT));
             for (String source : renames) {
@@ -167,7 +178,17 @@ public final class TrashRestore {
                     moves.add(source);
                 } catch (IOException e) {
                     if (fs.lstat(parent(source)) == null) throw e;          // the volume is gone
-                    if (outcome.error == null) outcome.error = e;
+                    outcome.failed(e);
+                }
+            }
+            // An undo deletes its copy once this counts as restored, and an SD card has no journal of its own.
+            if (outcome.from.size() > before) {
+                try {
+                    fs.syncDirectory(folder);
+                    fs.syncDirectory(parent(renames.get(0)));
+                } catch (IOException e) {
+                    outcome.unsynced = true;
+                    outcome.failed(e);
                 }
             }
         }
@@ -178,11 +199,16 @@ public final class TrashRestore {
             for (String source : clashes) if (left(fs, source)) outcome.renamed++;
         }
         for (String source : merges) {
-            List<String> children = new ArrayList<>();
-            for (String child : fs.list(source)) children.add(fs.child(source, child));
-            Collections.sort(children);
-            if (!children.isEmpty()) back(fs, children, fs.child(folder, name(source)), mover, depth + 1, outcome);
-            if (fs.list(source, 1).isEmpty()) fs.rmdir(source);
+            try {
+                List<String> children = new ArrayList<>();
+                for (String child : fs.list(source)) children.add(fs.child(source, child));
+                Collections.sort(children);
+                if (!children.isEmpty()) back(fs, children, fs.child(folder, name(source)), mover, depth + 1, outcome);
+                if (fs.list(source, 1).isEmpty()) fs.rmdir(source);
+            } catch (IOException e) {
+                if (fs.lstat(parent(source)) == null) throw e;              // the volume is gone
+                outcome.failed(e);
+            }
         }
     }
 

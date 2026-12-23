@@ -133,7 +133,7 @@ public final class TrashStoreTest {
             nodes.keySet().removeIf(path -> path.equals(from) || path.startsWith(from + "/"));
             nodes.putAll(moved);
         }
-        @Override public void syncDirectory(String folder) {}
+        @Override public void syncDirectory(String folder) throws IOException {}
         @Override public void unlink(String path) throws IOException {
             Node n = nodes.get(path);
             if (n == null || n.type == Type.DIRECTORY) throw new IOException("Expected non-directory: " + path);

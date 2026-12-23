@@ -50,6 +50,8 @@ public final class TrashActions {
     private static final long TIDY_FINISH_MS = 3_000;
     /** At the start of the app: a paste waits for this thread. */
     private static final long TIDY_START_LIMIT_MS = 10_000;
+    /** One file per volume in the app's own storage: time, source and target of the name a running restore reserves. */
+    private static final String NOTE = "filesplus-restoring-";
     static final LocalFs FS = new LocalFs();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService READER = Executors.newSingleThreadExecutor();
@@ -172,16 +174,19 @@ public final class TrashActions {
         return count;
     }
 
-    /** The name a running restore holds with an empty file: time, source and target. */
-    private static File leftoverNote(Context app) { return new File(app.getFilesDir(), "filesplus-restoring"); }
+    /** Removes the empty files of restores that were cut short. On the file thread. */
+    private static void clearLeftovers(Context app) {
+        File[] notes = app.getFilesDir().listFiles((dir, name) -> name.startsWith(NOTE));
+        if (notes != null) for (File note : notes) clearLeftover(note);
+    }
 
-    /** Removes the empty file of a restore that was cut short. On the file thread. */
-    private static void clearLeftover(Context app) {
-        File note = leftoverNote(app);
-        if (!note.exists()) return;
+    private static void clearLeftover(File note) {
         try {
             String[] parts = new String(Files.readAllBytes(note.toPath()), StandardCharsets.UTF_8).split("\0", -1);
-            if (parts.length == 3 && TrashRestore.clearLeftover(FS, parts[1], parts[2], Long.parseLong(parts[0]))) {
+            int trash = parts.length == 3 ? parts[1].indexOf("/.FilesPlus/trash/") : -1;
+            // The SD card is out: look again when it is back.
+            if (trash >= 0 && FS.lstat(parts[1].substring(0, trash) + "/.FilesPlus/trash") == null) return;
+            if (trash >= 0 && TrashRestore.clearLeftover(FS, parts[1], parts[2], Long.parseLong(parts[0]))) {
                 DiagLog.i(AREA, "Removed the empty file of an interrupted restore: " + parts[2]);
             }
         } catch (Throwable t) {
@@ -192,10 +197,10 @@ public final class TrashActions {
 
     private static TrashRestore.Outcome back(Context app, File root, List<String> sources, String folder)
             throws IOException {
-        clearLeftover(app);
+        clearLeftovers(app);
         TrashRestore.ensureFolders(FS, root.getPath(), folder);
         TrashRestore.Outcome outcome = new TrashRestore.Outcome();
-        File note = leftoverNote(app);
+        File note = new File(app.getFilesDir(), NOTE + Integer.toHexString(root.getPath().hashCode()));
         try {
             TrashRestore.back(FS, sources, folder, new TrashRestore.Mover() {
                 @Override public void move(List<String> paths, String to) {
@@ -211,8 +216,8 @@ public final class TrashActions {
                     }
                 }
             }, outcome);
+            note.delete();                  // stays when this throws: the volume may be gone with the empty file on it
         } finally {
-            note.delete();
             TabMove.syncMediaStore(app, outcome.from, outcome.to);
             if (outcome.error != null) DiagLog.e(AREA, "Something stayed in the trash", outcome.error);
         }
@@ -376,7 +381,7 @@ public final class TrashActions {
             boolean start = !tidiedAtStart;
             tidiedAtStart = true;
             TabMove.fileExecutor().execute(() -> {
-                clearLeftover(app);
+                clearLeftovers(app);
                 purgeIfDue(app, false);
                 if (!start) return;
                 long end = SystemClock.elapsedRealtime() + TIDY_START_LIMIT_MS;
