@@ -36,5 +36,7 @@ final class TrashText {
 
     static String restore(Context context) { return ja(context) ? "元に戻す" : "Restore"; }
 
+    static String restoreAll(Context context) { return ja(context) ? "すべて元に戻す" : "Restore all"; }
+
     static String deletePermanently(Context context) { return ja(context) ? "完全に削除" : "Delete permanently"; }
 }

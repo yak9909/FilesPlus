@@ -111,6 +111,17 @@ public final class TrashHooks {
         return new String[]{rel[0], parts[2]};
     }
 
+    /**
+     * {root, op folder, path below the op folder} when {@code path} is something inside an operation folder that can
+     * be restored on its own; null for the folder itself and its manifest.
+     */
+    static String[] partOf(String path) {
+        String[] op = opOf(path);
+        if (op == null || isOpDir(path)) return null;
+        String rest = path.substring(op[0].length() + "/.FilesPlus/trash/".length() + op[1].length() + 1);
+        return rest.isEmpty() || TrashStore.isManifest(rest) ? null : new String[]{op[0], op[1], rest};
+    }
+
     /** {@code <volume>/.FilesPlus/trash/<opId>} exactly. */
     static boolean isOpDir(String path) {
         String[] rel = relative(path);
@@ -201,6 +212,7 @@ public final class TrashHooks {
             for (TrashActions.VolumeTrash volume : TrashActions.volumes(app)) {
                 if (!volume.entries.isEmpty()) withTrash.add(volume.root);
             }
+            if (!withTrash.isEmpty()) TrashActions.tidy(app, withTrash);
             TrashActions.main(() -> {
                 try {
                     if (host.isFinishing() || host.isDestroyed()) return;

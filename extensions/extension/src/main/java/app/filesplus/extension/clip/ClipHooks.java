@@ -238,7 +238,7 @@ public final class ClipHooks {
             ClipSources.Source source = folder ? ClipSources.folder(ProtoNode.decode(entry))
                     : ClipSources.file(ProtoNode.decode(entry));
             menu(ModKit.context(), menu, () -> Collections.singletonList(source), source.eligible());
-            if (folder) trash(menu, app.filesplus.extension.trash.TrashUi.folderRow(source.path), false);
+            trash(menu, app.filesplus.extension.trash.TrashUi.row(source.path, folder), false);
         } catch (Throwable error) { hookError(error); }
     }
 
@@ -248,12 +248,8 @@ public final class ClipHooks {
             if (entry == null || original == null) return original;
             ClipSources.Source source = folder ? ClipSources.folder(ProtoNode.decode(entry))
                     : ClipSources.file(ProtoNode.decode(entry));
-            if (folder) {
-                app.filesplus.extension.trash.TrashUi.Target target = app.filesplus.extension.trash.TrashUi.folderRow(source.path);
-                if (target != null) {
-                    return app.filesplus.extension.trash.TrashUi.addRows(original, target, factory::clipMenuRow);
-                }
-            }
+            app.filesplus.extension.trash.TrashUi.Target target = app.filesplus.extension.trash.TrashUi.row(source.path, folder);
+            if (target != null) return app.filesplus.extension.trash.TrashUi.addRows(original, target, factory::clipMenuRow);
             if (!source.eligible()) return original;
             Context context = ModKit.context();
             List<Object> out = new ArrayList<>(original);

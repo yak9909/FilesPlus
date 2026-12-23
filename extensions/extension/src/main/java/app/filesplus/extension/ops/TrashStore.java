@@ -11,10 +11,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /**
  * The FilesPlus trash on one volume (DESIGN 5.12.5, 10.6): {@code <volume>/.FilesPlus/trash/<opId>/} holds one
- * trashed item and its {@code manifest.json}. Reading, the restore checks, the expiry rule and the permanent delete
+ * trashed item and its {@code manifest.json}; the folder gets a readable name when the trash is opened. Reading, the restore checks, the expiry rule and the permanent delete
  * (plan first, then delete only what the plan recorded) live here, on top of {@link Fs}, without Android.
  */
 public final class TrashStore {
@@ -22,6 +24,7 @@ public final class TrashStore {
     public static final int MAX_DEPTH = 64;
     private static final int MAX_MANIFEST = 64 * 1024;
     private static final int TOP_NAMES = 20;
+    private static final int MAX_NAME_BYTES = 255;
     private static final long DAY = 24L * 60 * 60 * 1000;
     private static final String MANIFEST = "manifest.json";
     private static final String MANIFEST_TMP = "manifest.json.tmp";
@@ -30,6 +33,9 @@ public final class TrashStore {
 
     /** One operation folder. {@code problem} is null when the manifest and the trashed item look sound. */
     public static final class Entry {
+        /** The operation folder's name now: the op id, or the readable name {@link #tidyNames} gave it. */
+        public String dirName;
+        /** The id in the manifest (the folder name while there is no readable manifest). */
         public String opId;
         public String opDir;
         public String itemPath;
@@ -55,6 +61,11 @@ public final class TrashStore {
         public int links;
         public int otherMounts;
         public String refused;
+    }
+
+    /** Whether a name directly in an operation folder is this app's own bookkeeping. */
+    public static boolean isManifest(String name) {
+        return name.equalsIgnoreCase(MANIFEST) || name.equalsIgnoreCase(MANIFEST_TMP);
     }
 
     public static String trashRoot(Fs fs, String volumeRoot) {
@@ -87,6 +98,7 @@ public final class TrashStore {
             Fs.Stat dir = fs.lstat(opDir);
             if (dir == null || dir.type != Fs.Type.DIRECTORY) continue;
             Entry entry = new Entry();
+            entry.dirName = name;
             entry.opId = name;
             entry.opDir = opDir;
             try {
@@ -112,6 +124,8 @@ public final class TrashStore {
         String text = new String(bytes.toByteArray(), StandardCharsets.UTF_8).trim();
         if (text.isEmpty()) { entry.problem = "empty manifest"; return; }
         Map<String, Object> meta = JournalJson.decode(text);
+        String id = string(meta, "opId");
+        if (id != null) entry.opId = id;
         entry.name = string(meta, "name");
         entry.originalPath = string(meta, "originalPath");
         entry.itemPath = string(meta, "trashedPath");
@@ -123,7 +137,15 @@ public final class TrashStore {
             entry.problem = "manifest misses a field";
             return;
         }
-        if (!directChild(fs, entry.opDir, entry.itemPath)) { entry.problem = "trashed path is outside its folder"; return; }
+        // The manifest keeps the path of the moment the item was trashed; the folder may have a readable name since.
+        String trash = entry.opDir.substring(0, entry.opDir.lastIndexOf('/'));
+        String made = fs.child(trash, entry.opId);
+        if (!directChild(fs, trash, made) || !directChild(fs, made, entry.itemPath)) {
+            entry.itemPath = null;
+            entry.problem = "trashed path is outside its folder";
+            return;
+        }
+        entry.itemPath = fs.child(entry.opDir, entry.itemPath.substring(made.length() + 1));
         Fs.Stat item = fs.lstat(entry.itemPath);
         if (item == null) { entry.problem = "trashed item is missing"; return; }
         entry.folder = item.type == Fs.Type.DIRECTORY;
@@ -144,6 +166,80 @@ public final class TrashStore {
         String name = path.substring(folder.length() + 1);
         return !name.isEmpty() && name.indexOf('/') < 0 && !name.equals(".") && !name.equals("..")
                 && fs.child(folder, name).equals(path);
+    }
+
+    private static boolean busy(Entry entry, Set<String> busy) {
+        return busy.contains(entry.opId) || busy.contains(entry.dirName);
+    }
+
+    /**
+     * The entry whose folder has this name now, else the only one whose manifest has this id: a paste's undo and a
+     * screen opened before {@link #tidyNames} still know the old name. Null when there is none, or more than one.
+     */
+    public static Entry find(List<Entry> all, String id) {
+        Entry byId = null;
+        boolean several = false;
+        for (Entry entry : all) {
+            if (entry.dirName.equals(id)) return entry;
+            if (id.equals(entry.opId)) {
+                several = byId != null;
+                byId = entry;
+            }
+        }
+        return several ? null : byId;
+    }
+
+    /** The name of the operation folder that holds {@code path}, or null when the path is not inside a trash. */
+    public static String opFolderOf(String path) {
+        String mark = "/.FilesPlus/trash/";
+        int at = path == null ? -1 : path.indexOf(mark);
+        if (at < 0) return null;
+        int from = at + mark.length();
+        int to = path.indexOf('/', from);
+        return to <= from ? null : path.substring(from, to);
+    }
+
+    /**
+     * Gives operation folders that still carry their op id a readable name (DESIGN 5.12.5). One rename each; the
+     * manifest stays as it is. Skips entries with a problem and those an unfinished job uses ({@code busy}: op ids
+     * and folder names). {@code stamp} turns the trash time into text such as "12-23 08.15"; {@code stop} is asked
+     * before each one, as renaming a folder with many files can take seconds. Returns how many.
+     */
+    public static int tidyNames(Fs fs, List<Entry> entries, Set<String> busy, Function<Long, String> stamp,
+                                BooleanSupplier stop) throws IOException {
+        int renamed = 0;
+        for (Entry entry : entries) {
+            if (entry.problem != null || !entry.dirName.equals(entry.opId) || busy(entry, busy)) continue;
+            if (stop.getAsBoolean()) break;
+            String trash = entry.opDir.substring(0, entry.opDir.lastIndexOf('/'));
+            String leaf = entry.itemPath.substring(entry.itemPath.lastIndexOf('/') + 1);
+            for (int n = 1; n <= 1000; n++) {
+                String name = label(leaf, stamp.apply(entry.trashedAt), n);
+                String target = fs.child(trash, name);
+                if (fs.lstat(target) != null) continue;
+                try {
+                    fs.rename(entry.opDir, target);
+                    renamed++;
+                } catch (IOException keepsItsId) {
+                    // Still sound and restorable under the id; the next opening tries again.
+                }
+                break;
+            }
+        }
+        return renamed;
+    }
+
+    /** "name (12-23 08.15)", then "name (12-23 08.15) (2)"; not hidden, at most 255 bytes. */
+    static String label(String leaf, String stamp, int n) {
+        String suffix = " (" + stamp + ")" + (n > 1 ? " (" + n + ")" : "");
+        int start = 0;
+        while (start < leaf.length() && (leaf.charAt(start) == '.' || leaf.charAt(start) == ' ')) start++;
+        String name = start == leaf.length() ? "_" : leaf.substring(start);
+        int room = MAX_NAME_BYTES - suffix.getBytes(StandardCharsets.UTF_8).length;
+        while (name.getBytes(StandardCharsets.UTF_8).length > room) {
+            name = name.substring(0, name.offsetByCodePoints(name.length(), -1));
+        }
+        return name + suffix;
     }
 
     /** Null when the entry may be renamed back to its original path, else the reason. */
@@ -174,7 +270,7 @@ public final class TrashStore {
     public static List<Entry> expired(List<Entry> all, long now, int retentionDays, Set<String> busyOpIds) {
         List<Entry> out = new ArrayList<>();
         for (Entry entry : all) {
-            if (entry.problem != null || entry.trashedAt <= 0 || busyOpIds.contains(entry.opId)) continue;
+            if (entry.problem != null || entry.trashedAt <= 0 || busy(entry, busyOpIds)) continue;
             if (now >= expiry(entry, retentionDays)) out.add(entry);
         }
         return out;
@@ -187,7 +283,8 @@ public final class TrashStore {
         Fs.Stat root = fs.lstat(trash);
         if (root == null || root.type != Fs.Type.DIRECTORY) { plan.refused = "no trash folder"; return plan; }
         for (Entry entry : entries) {
-            if (entry.opId == null || !directChild(fs, trash, entry.opDir) || !entry.opDir.equals(fs.child(trash, entry.opId))
+            if (entry.dirName == null || !directChild(fs, trash, entry.opDir)
+                    || !entry.opDir.equals(fs.child(trash, entry.dirName))
                     || (entry.itemPath != null && !directChild(fs, entry.opDir, entry.itemPath))) {
                 plan.refused = "outside the trash: " + entry.opDir;
                 return plan;
@@ -200,7 +297,7 @@ public final class TrashStore {
             // Everything in the op folder but its manifest: the trashed item, and anything left beside it (a file
             // that arrived after an earlier confirmation, or the leftovers of a broken entry).
             for (String child : sorted(fs.list(entry.opDir))) {
-                if (child.equalsIgnoreCase(MANIFEST) || child.equalsIgnoreCase(MANIFEST_TMP)) continue;
+                if (isManifest(child)) continue;
                 String path = fs.child(entry.opDir, child);
                 Fs.Stat stat = fs.lstat(path);
                 if (stat == null) continue;
@@ -308,7 +405,7 @@ public final class TrashStore {
 
     private static int clearOpFolder(Fs fs, String opDir) throws IOException {
         for (String name : fs.list(opDir)) {
-            if (!name.equalsIgnoreCase(MANIFEST) && !name.equalsIgnoreCase(MANIFEST_TMP)) return 0;
+            if (!isManifest(name)) return 0;
         }
         int removed = removeManifests(fs, opDir);
         try {

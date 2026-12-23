@@ -4,27 +4,38 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import app.filesplus.extension.DiagLog;
 import app.filesplus.extension.ModSettings;
 import app.filesplus.extension.browse.LocalFolders;
 import app.filesplus.extension.foldertabs.TabMove;
 import app.filesplus.extension.move.OperationJournal;
-import app.filesplus.extension.ops.Fs;
 import app.filesplus.extension.ops.LocalFs;
+import app.filesplus.extension.ops.PasteUndo;
+import app.filesplus.extension.ops.TrashRestore;
 import app.filesplus.extension.ops.TrashStore;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -34,10 +45,20 @@ import java.util.function.Consumer;
 public final class TrashActions {
     private static final String AREA = "trash";
     private static final long DAY = 24L * 60 * 60 * 1000;
+    private static final long TIDY_START_MS = 1_000;
+    private static final long TIDY_LIMIT_MS = 2_000;
+    private static final long TIDY_FINISH_MS = 3_000;
+    /** At the start of the app: a paste waits for this thread. */
+    private static final long TIDY_START_LIMIT_MS = 10_000;
+    /** One file per volume in the app's own storage: time, source and target of the name a running restore reserves. */
+    private static final String NOTE = "filesplus-restoring-";
     static final LocalFs FS = new LocalFs();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService READER = Executors.newSingleThreadExecutor();
     private static boolean purgeScheduled;
+    private static boolean tidiedAtStart;
+    /** The trash was shown in this process: from then on only {@link #tidy} renames, before the list appears. */
+    private static volatile boolean shown;
 
     private TrashActions() {}
 
@@ -87,11 +108,13 @@ public final class TrashActions {
         return out;
     }
 
-    /** The current entries with these op ids on the volume, read again. Blocking. */
+    /** The current entries with these folder names or op ids on the volume, read again. Blocking. */
     static List<TrashStore.Entry> fresh(File root, List<String> opIds) throws IOException {
         List<TrashStore.Entry> out = new ArrayList<>();
-        for (TrashStore.Entry entry : TrashStore.list(FS, root.getPath())) {
-            if (opIds.contains(entry.opId)) out.add(entry);
+        List<TrashStore.Entry> all = TrashStore.list(FS, root.getPath());
+        for (String id : opIds) {
+            TrashStore.Entry entry = TrashStore.find(all, id);
+            if (entry != null && !out.contains(entry)) out.add(entry);
         }
         return out;
     }
@@ -99,13 +122,18 @@ public final class TrashActions {
     /** Moves each op's item back to its original place. {@code done} gets the toast text on the main thread. */
     public static void restore(Context app, File root, List<String> opIds, Consumer<String> done) {
         TabMove.fileExecutor().execute(() -> {
+            try {
+                for (TrashStore.Entry entry : fresh(root, opIds)) PasteUndo.forgetTrash(entry.opId);
+            } catch (IOException e) {
+                DiagLog.e(AREA, "Cannot read the trash before a restore", e);
+            }
             Restored count = restoreNow(app, root, opIds);
             String text = TrashText.restored(app, count.restored.size(), count.renamed, count.failed);
             main(() -> done.accept(text));
         });
     }
 
-    /** What {@link #restoreNow} did: the op ids it restored, how many got a new name, how many failed. */
+    /** What a restore did: the op ids (or part paths) it brought back whole, how many got a new name, how many failed. */
     public static final class Restored {
         public final List<String> restored = new ArrayList<>();
         public int renamed;
@@ -122,14 +150,12 @@ public final class TrashActions {
                 try {
                     String problem = TrashStore.restoreProblem(entry, root.getPath());
                     if (problem != null) throw new IOException(problem);
-                    File original = new File(entry.originalPath);
-                    File parent = original.getParentFile();
-                    ensureFolders(root, parent);
-                    boolean clash = FS.lstat(original.getPath()) != null;
-                    TabMove.Result result = TabMove.restoreFromTrash(app, entry.itemPath, parent);
-                    if (result.moved != 1) throw new IOException("Restore did not move " + entry.itemPath);
+                    String parent = TrashRestore.originalFolder(entry, entry.itemPath);
+                    TrashRestore.Outcome outcome = back(app, root, Collections.singletonList(entry.itemPath), parent);
+                    count.renamed += outcome.renamed;
+                    // Only a complete return counts: the undo of a paste removes its copy when it does.
+                    if (outcome.gone.isEmpty()) throw new IOException("Restore left something of " + entry.itemPath);
                     count.restored.add(entry.opId);
-                    if (clash) count.renamed++;
                     try {
                         TrashStore.finishRestore(FS, entry);
                     } catch (Throwable t) {
@@ -148,20 +174,152 @@ public final class TrashActions {
         return count;
     }
 
-    /** Creates the missing folders from the volume root down to {@code folder}; stops at anything but a folder. */
-    private static void ensureFolders(File root, File folder) throws IOException {
-        String base = root.getPath();
-        String path = folder.getPath();
-        if (!path.equals(base) && !path.startsWith(base + "/")) throw new IOException("Outside the volume: " + folder);
-        String at = base;
-        for (String part : path.substring(base.length()).split("/")) {
-            if (part.isEmpty()) continue;
-            at = at + "/" + part;
-            Fs.Stat stat = FS.lstat(at);
-            if (stat == null) FS.mkdir(at);
-            else if (stat.type != Fs.Type.DIRECTORY) throw new IOException("Not a plain folder: " + at);
+    /** Removes the empty files of restores that were cut short. On the file thread. */
+    private static void clearLeftovers(Context app) {
+        File[] notes = app.getFilesDir().listFiles((dir, name) -> name.startsWith(NOTE));
+        if (notes != null) for (File note : notes) clearLeftover(note);
+    }
+
+    private static void clearLeftover(File note) {
+        try {
+            String[] parts = new String(Files.readAllBytes(note.toPath()), StandardCharsets.UTF_8).split("\0", -1);
+            int trash = parts.length == 3 ? parts[1].indexOf("/.FilesPlus/trash/") : -1;
+            // The SD card is out: look again when it is back.
+            if (trash >= 0 && FS.lstat(parts[1].substring(0, trash) + "/.FilesPlus/trash") == null) return;
+            if (trash >= 0 && TrashRestore.clearLeftover(FS, parts[1], parts[2], Long.parseLong(parts[0]))) {
+                DiagLog.i(AREA, "Removed the empty file of an interrupted restore: " + parts[2]);
+            }
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "Cannot clean up after an interrupted restore", t);
+        }
+        note.delete();
+    }
+
+    private static TrashRestore.Outcome back(Context app, File root, List<String> sources, String folder)
+            throws IOException {
+        clearLeftovers(app);
+        TrashRestore.ensureFolders(FS, root.getPath(), folder);
+        TrashRestore.Outcome outcome = new TrashRestore.Outcome();
+        File note = new File(app.getFilesDir(), NOTE + Integer.toHexString(root.getPath().hashCode()));
+        try {
+            TrashRestore.back(FS, sources, folder, new TrashRestore.Mover() {
+                @Override public void move(List<String> paths, String to) {
+                    TabMove.restoreFromTrash(app, paths, new File(to));
+                }
+                /** Not synced: it only has to outlive the process, which a long restore may lose half way. */
+                @Override public void reserving(String source, String target) {
+                    try (FileOutputStream out = new FileOutputStream(note)) {
+                        out.write((System.currentTimeMillis() + "\0" + source + "\0" + target)
+                                .getBytes(StandardCharsets.UTF_8));
+                    } catch (IOException e) {
+                        DiagLog.e(AREA, "Cannot note a reserved name", e);
+                    }
+                }
+            }, outcome);
+            note.delete();                  // stays when this throws: the volume may be gone with the empty file on it
+        } finally {
+            TabMove.syncMediaStore(app, outcome.from, outcome.to);
+            if (outcome.error != null) DiagLog.e(AREA, "Something stayed in the trash", outcome.error);
+        }
+        return outcome;
+    }
+
+    /**
+     * Moves parts of one trashed item back; {@code parts} are paths below the operation folder. The rest stays in the
+     * trash. {@code done} gets the toast text on the main thread.
+     */
+    public static void restoreParts(Context app, File root, String op, List<String> parts, Consumer<String> done) {
+        TabMove.fileExecutor().execute(() -> {
+            Restored count = restorePartsNow(app, root, op, parts);
+            String text = TrashText.restored(app, count.restored.size(), count.renamed, count.failed);
+            main(() -> done.accept(text));
+        });
+    }
+
+    private static Restored restorePartsNow(Context app, File root, String op, List<String> parts) {
+        Restored count = new Restored();
+        try {
+            TrashStore.Entry entry = TrashStore.find(TrashStore.list(FS, root.getPath()), op);
+            if (entry == null) throw new IOException("No trash folder " + op);
+            PasteUndo.forgetTrash(entry.opId);
+            Map<String, List<String>> byFolder = new LinkedHashMap<>();
+            for (String part : parts) {
+                String path = FS.child(entry.opDir, part);
+                String problem = TrashRestore.partProblem(entry, root.getPath(), path);
+                if (problem != null) throw new IOException(problem + ": " + path);
+                byFolder.computeIfAbsent(path.substring(0, path.lastIndexOf('/')), key -> new ArrayList<>()).add(path);
+            }
+            for (Map.Entry<String, List<String>> group : byFolder.entrySet()) {
+                List<String> sources = group.getValue();
+                String folder = TrashRestore.originalFolder(entry, sources.get(0));
+                try {
+                    TrashRestore.Outcome outcome = back(app, root, sources, folder);
+                    count.restored.addAll(outcome.gone);
+                    count.renamed += outcome.renamed;
+                    TrashRestore.prune(FS, entry, group.getKey());
+                    DiagLog.i(AREA, "Restored " + outcome.gone.size() + " of " + sources.size() + " from " + group.getKey()
+                            + " -> " + folder);
+                } catch (Throwable t) {
+                    DiagLog.e(AREA, "Cannot restore from " + group.getKey(), t);
+                    for (String source : sources) {
+                        if (!count.restored.contains(source) && TrashRestore.left(FS, source)) count.restored.add(source);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "Cannot restore a part of " + op, t);
+        }
+        count.failed = parts.size() - count.restored.size();
+        return count;
+    }
+
+    /**
+     * Before the trash is shown: gives its folders readable names, for two seconds at most (the start of the app does
+     * the rest, see {@link #schedulePurge}). Runs on the file thread, but a long paste may hold that one, so when it
+     * does not start within a second it is called off and the trash opens with the old names; it must not run later,
+     * under a visible list. Blocking: call it on the reader thread.
+     */
+    static void tidy(Context app, List<File> volumes) {
+        AtomicInteger state = new AtomicInteger();          // 0 waiting, 1 started, 2 called off
+        CountDownLatch finished = new CountDownLatch(1);
+        shown();
+        try {
+            TabMove.fileExecutor().execute(() -> {
+                if (!state.compareAndSet(0, 1)) return;
+                try {
+                    long end = SystemClock.elapsedRealtime() + TIDY_LIMIT_MS;
+                    tidyNow(app, volumes, () -> SystemClock.elapsedRealtime() >= end);
+                } finally {
+                    finished.countDown();
+                }
+            });
+            if (finished.await(TIDY_START_MS, TimeUnit.MILLISECONDS)) return;
+            if (state.compareAndSet(0, 2)) DiagLog.i(AREA, "File thread busy: the trash opens with its old names");
+            else finished.await(TIDY_FINISH_MS, TimeUnit.MILLISECONDS);
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "Cannot name the trash folders", t);
         }
     }
+
+    /** Ends the renaming at the start of the app for good: it would change names under the list. */
+    static void shown() { shown = true; }
+
+    private static void tidyNow(Context app, List<File> volumes, BooleanSupplier stop) {
+        int renamed = 0;
+        try {
+            Set<String> busy = OperationJournal.busyTrashIds(app);
+            for (File root : volumes) {
+                renamed += TrashStore.tidyNames(FS, TrashStore.list(FS, root.getPath()), busy, TrashActions::shortStamp,
+                        stop);
+            }
+            if (renamed > 0) DiagLog.i(AREA, "Named " + renamed + " trash folder(s)");
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "Cannot name the trash folders", t);
+        }
+    }
+
+    /** No colon: not allowed in names on SD cards. */
+    static String shortStamp(long millis) { return new SimpleDateFormat("MM-dd HH.mm", Locale.ROOT).format(new Date(millis)); }
 
     /** A delete plan with the entries it was made from (their original paths go into the confirmation). */
     public static final class Planned {
@@ -198,6 +356,9 @@ public final class TrashActions {
             boolean ok;
             int left = 0;
             try {
+                for (String opDir : plan.opDirs) {
+                    if (FS.lstat(opDir) == null) throw new IOException("Gone since the confirmation: " + opDir);
+                }
                 TrashStore.executeDelete(FS, root.getPath(), plan);
                 for (String opDir : plan.opDirs) if (FS.lstat(opDir) != null) left++;
                 ok = true;
@@ -212,12 +373,20 @@ public final class TrashActions {
         });
     }
 
-    /** At start and then every day: removes expired trash when the trash patch is applied. */
+    /** At start and then every day: removes expired trash when the trash patch is applied. At start also the names. */
     public static synchronized void schedulePurge(Context app) {
         try {
             if (!TrashHooks.installed() || purgeScheduled) return;
             purgeScheduled = true;
-            TabMove.fileExecutor().execute(() -> purgeIfDue(app, false));
+            boolean start = !tidiedAtStart;
+            tidiedAtStart = true;
+            TabMove.fileExecutor().execute(() -> {
+                clearLeftovers(app);
+                purgeIfDue(app, false);
+                if (!start) return;
+                long end = SystemClock.elapsedRealtime() + TIDY_START_LIMIT_MS;
+                tidyNow(app, roots(app), () -> shown || SystemClock.elapsedRealtime() >= end);
+            });
             MAIN.postDelayed(() -> {
                 synchronized (TrashActions.class) { purgeScheduled = false; }
                 schedulePurge(app);
