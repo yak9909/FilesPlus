@@ -14,6 +14,7 @@ public final class PasteUndoTest {
     public static void main(String[] args) throws Exception {
         captureSkipsUnfinished();
         captureCopyMode();
+        restoredByHandIsForgotten();
         changedDestinationSkipped();
         missingDestinationSkipped();
         replacedDestinationSkipped();
@@ -82,6 +83,22 @@ public final class PasteUndoTest {
         check(PasteUndo.kind("COPY", Journal.PathKind.COPY_MOVE) == PasteUndo.Kind.COPY, "kind: COPY mode wins");
         check(PasteUndo.kind("CUT", Journal.PathKind.RENAME) == PasteUndo.Kind.RENAME, "kind: rename");
         check(PasteUndo.kind("CUT", Journal.PathKind.COPY_MOVE) == PasteUndo.Kind.COPY_MOVE, "kind: copy move");
+    }
+
+    private static void restoredByHandIsForgotten() {
+        TrashStoreTest.MemFs fs = fs();
+        fs.file("/vol/dst/a.txt", "a");
+        fs.file("/vol/dst/b.txt", "b");
+        PasteUndo.remember(PasteUndo.capture(fs, "j", "/vol/dst", Arrays.asList(
+                new PasteUndo.Candidate(PasteUndo.Kind.COPY_MOVE, true, "/sd/a.txt", "/vol/dst/a.txt", "/sd", "j-0"),
+                new PasteUndo.Candidate(PasteUndo.Kind.COPY_MOVE, true, "/sd/b.txt", "/vol/dst/b.txt", "/sd", "j-1"))));
+        PasteUndo.forgetTrash("other");
+        check(PasteUndo.last().entries.size() == 2, "by hand: another trash folder changes nothing");
+        PasteUndo.forgetTrash("j-0");
+        check(PasteUndo.current("j") && PasteUndo.last().entries.size() == 1
+                && "j-1".equals(PasteUndo.last().entries.get(0).trashOpId), "by hand: only that item is dropped");
+        PasteUndo.forgetTrash("j-1");
+        check(PasteUndo.last() == null, "by hand: nothing left to undo");
     }
 
     private static void changedDestinationSkipped() {

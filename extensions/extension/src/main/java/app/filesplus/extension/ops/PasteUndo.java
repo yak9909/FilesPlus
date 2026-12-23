@@ -310,5 +310,18 @@ public final class PasteUndo {
         return record;
     }
 
+    /**
+     * Something was taken out of the trash folder {@code trashOpId} by hand. Undoing that item could now remove a copy
+     * whose source the user has already restored and changed or deleted, so it can no longer be undone.
+     */
+    public static synchronized void forgetTrash(String trashOpId) {
+        if (last == null) return;
+        List<Entry> kept = new ArrayList<>();
+        for (Entry entry : last.entries) {
+            if (entry.kind != Kind.COPY_MOVE || !trashOpId.equals(entry.trashOpId)) kept.add(entry);
+        }
+        if (kept.size() < last.entries.size()) last = kept.isEmpty() ? null : new Record(last.token, last.destination, kept);
+    }
+
     public static synchronized void forgetAll() { last = null; }
 }

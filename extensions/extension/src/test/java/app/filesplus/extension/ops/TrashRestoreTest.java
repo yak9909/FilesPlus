@@ -200,6 +200,23 @@ public final class TrashRestoreTest {
         check("part: never through a link", stopped && fs.has(TRASH + "/op1/Trip/a.jpg"));
 
         fs = trip();
+        fs.file(TRASH + "/op1/Trip/.trashed-9-x.jpg", "x");
+        fs.link(TRASH + "/op1/Trip/ln");
+        fs.dirs(VOL + "/DCIM/Trip");
+        fs.file(VOL + "/DCIM/Trip/.trashed-9-x.jpg", "y");
+        moves = new Moves(fs);
+        moves.stuck.addAll(Arrays.asList(".trashed-9-x.jpg", "ln"));
+        TrashRestore.Outcome refused = part(fs, moves, "");
+        check("merge: names the journaled move refuses come along", refused.gone.size() == 1 && refused.renamed == 1
+                && fs.has(VOL + "/DCIM/Trip/ln") && "y".equals(text(fs, VOL + "/DCIM/Trip/.trashed-9-x.jpg"))
+                && "x".equals(text(fs, VOL + "/DCIM/Trip/.trashed-9-x (1).jpg")));
+
+        TrashStoreTest.MemFs pulled = trip();
+        TrashRestore.Outcome none = TrashRestore.back(pulled, Collections.singletonList(TRASH + "/op1/Trip"), VOL + "/DCIM",
+                (sources, folder) -> pulled.nodes.clear());
+        check("pulled volume: a missing answer is not a restore", none.gone.isEmpty() && none.renamed == 0);
+
+        fs = trip();
         TrashStore.Entry entry = only(fs);
         check("bad path: manifest", TrashRestore.partProblem(entry, VOL, entry.opDir + "/manifest.json") != null);
         check("bad path: the op folder", TrashRestore.partProblem(entry, VOL, entry.opDir) != null);

@@ -60,8 +60,36 @@ public final class TrashRestore {
     public static Outcome back(Fs fs, List<String> sources, String folder, Mover mover) throws IOException {
         Outcome outcome = new Outcome();
         back(fs, sources, folder, mover, 0, outcome);
-        for (String source : sources) if (fs.lstat(source) == null) outcome.gone.add(source);
+        for (String source : sources) if (left(fs, source)) outcome.gone.add(source);
         return outcome;
+    }
+
+    /**
+     * Whether the item is really gone from its folder. A volume that was pulled out answers "missing" for everything,
+     * so the folder must still be there: a paste's undo removes its copy when the source counts as restored.
+     */
+    public static boolean left(Fs fs, String source) throws IOException {
+        return fs.lstat(source) == null && fs.lstat(source.substring(0, source.lastIndexOf('/'))) != null;
+    }
+
+    /** What the journaled move refuses: MediaStore's own trashed and pending names, and links. */
+    private static boolean plainRename(String source, Fs.Stat stat) {
+        return VerifiedCopy.mediaStoreName(name(source))
+                || (stat.type != Fs.Type.FILE && stat.type != Fs.Type.DIRECTORY);
+    }
+
+    /** One rename to a free name. These would have come along silently inside their folder, so they must not stay. */
+    private static void rename(Fs fs, String source, String folder, Outcome outcome) throws IOException {
+        String name = name(source);
+        boolean directory = fs.lstat(source).type == Fs.Type.DIRECTORY;
+        for (int n = 0; n < VerifiedCopy.MAX_NAME_ATTEMPTS; n++) {
+            String target = fs.child(folder, VerifiedCopy.candidate(name, directory, n));
+            if (fs.lstat(target) != null) continue;
+            fs.rename(source, target);
+            if (n > 0) outcome.renamed++;
+            return;
+        }
+        throw new IOException("No free name for " + source);
     }
 
     private static void back(Fs fs, List<String> sources, String folder, Mover mover, int depth, Outcome outcome)
@@ -70,19 +98,23 @@ public final class TrashRestore {
         List<String> moves = new ArrayList<>();
         List<String> clashes = new ArrayList<>();
         List<String> merges = new ArrayList<>();
+        List<String> plain = new ArrayList<>();
         for (String source : sources) {
             Fs.Stat from = fs.lstat(source);
             if (from == null) throw new IOException("Not in the trash any more: " + source);
             Fs.Stat taken = fs.lstat(fs.child(folder, name(source)));
             if (from.type == Fs.Type.DIRECTORY && taken != null && taken.type == Fs.Type.DIRECTORY) {
                 merges.add(source);
+            } else if (plainRename(source, from)) {
+                plain.add(source);
             } else {
                 moves.add(source);
                 if (taken != null) clashes.add(source);
             }
         }
         if (!moves.isEmpty()) mover.move(moves, folder);
-        for (String source : clashes) if (fs.lstat(source) == null) outcome.renamed++;
+        for (String source : clashes) if (left(fs, source)) outcome.renamed++;
+        for (String source : plain) rename(fs, source, folder, outcome);
         for (String source : merges) {
             List<String> children = new ArrayList<>();
             for (String child : fs.list(source)) children.add(fs.child(source, child));

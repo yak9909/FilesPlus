@@ -12,6 +12,7 @@ import app.filesplus.extension.browse.LocalFolders;
 import app.filesplus.extension.foldertabs.TabMove;
 import app.filesplus.extension.move.OperationJournal;
 import app.filesplus.extension.ops.LocalFs;
+import app.filesplus.extension.ops.PasteUndo;
 import app.filesplus.extension.ops.TrashRestore;
 import app.filesplus.extension.ops.TrashStore;
 
@@ -43,14 +44,16 @@ public final class TrashActions {
     private static final long DAY = 24L * 60 * 60 * 1000;
     private static final long TIDY_START_MS = 1_000;
     private static final long TIDY_LIMIT_MS = 2_000;
-    private static final long TIDY_FINISH_MS = 10_000;
+    private static final long TIDY_FINISH_MS = 3_000;
+    /** At the start of the app: a paste waits for this thread. */
+    private static final long TIDY_START_LIMIT_MS = 10_000;
     static final LocalFs FS = new LocalFs();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService READER = Executors.newSingleThreadExecutor();
     private static boolean purgeScheduled;
     private static boolean tidiedAtStart;
-    /** The trash is about to be shown: a run in the background must stop renaming. */
-    private static volatile boolean opening;
+    /** The trash was shown in this process: from then on only {@link #tidy} renames, before the list appears. */
+    private static volatile boolean shown;
 
     private TrashActions() {}
 
@@ -114,6 +117,11 @@ public final class TrashActions {
     /** Moves each op's item back to its original place. {@code done} gets the toast text on the main thread. */
     public static void restore(Context app, File root, List<String> opIds, Consumer<String> done) {
         TabMove.fileExecutor().execute(() -> {
+            try {
+                for (TrashStore.Entry entry : fresh(root, opIds)) PasteUndo.forgetTrash(entry.opId);
+            } catch (IOException e) {
+                DiagLog.e(AREA, "Cannot read the trash before a restore", e);
+            }
             Restored count = restoreNow(app, root, opIds);
             String text = TrashText.restored(app, count.restored.size(), count.renamed, count.failed);
             main(() -> done.accept(text));
@@ -185,6 +193,7 @@ public final class TrashActions {
         try {
             TrashStore.Entry entry = TrashStore.find(TrashStore.list(FS, root.getPath()), op);
             if (entry == null) throw new IOException("No trash folder " + op);
+            PasteUndo.forgetTrash(entry.opId);
             Map<String, List<String>> byFolder = new LinkedHashMap<>();
             for (String part : parts) {
                 String path = FS.child(entry.opDir, part);
@@ -205,7 +214,7 @@ public final class TrashActions {
                 } catch (Throwable t) {
                     DiagLog.e(AREA, "Cannot restore from " + group.getKey(), t);
                     for (String source : sources) {
-                        if (!count.restored.contains(source) && FS.lstat(source) == null) count.restored.add(source);
+                        if (!count.restored.contains(source) && TrashRestore.left(FS, source)) count.restored.add(source);
                     }
                 }
             }
@@ -225,7 +234,7 @@ public final class TrashActions {
     static void tidy(Context app, List<File> volumes) {
         AtomicInteger state = new AtomicInteger();          // 0 waiting, 1 started, 2 called off
         CountDownLatch finished = new CountDownLatch(1);
-        opening = true;                                     // ends a run from the start of the app
+        shown();
         try {
             TabMove.fileExecutor().execute(() -> {
                 if (!state.compareAndSet(0, 1)) return;
@@ -241,10 +250,11 @@ public final class TrashActions {
             else finished.await(TIDY_FINISH_MS, TimeUnit.MILLISECONDS);
         } catch (Throwable t) {
             DiagLog.e(AREA, "Cannot name the trash folders", t);
-        } finally {
-            opening = false;
         }
     }
+
+    /** Ends the renaming at the start of the app for good: it would change names under the list. */
+    static void shown() { shown = true; }
 
     private static void tidyNow(Context app, List<File> volumes, BooleanSupplier stop) {
         int renamed = 0;
@@ -298,6 +308,9 @@ public final class TrashActions {
             boolean ok;
             int left = 0;
             try {
+                for (String opDir : plan.opDirs) {
+                    if (FS.lstat(opDir) == null) throw new IOException("Gone since the confirmation: " + opDir);
+                }
                 TrashStore.executeDelete(FS, root.getPath(), plan);
                 for (String opDir : plan.opDirs) if (FS.lstat(opDir) != null) left++;
                 ok = true;
@@ -321,7 +334,9 @@ public final class TrashActions {
             tidiedAtStart = true;
             TabMove.fileExecutor().execute(() -> {
                 purgeIfDue(app, false);
-                if (start) tidyNow(app, roots(app), () -> opening);
+                if (!start) return;
+                long end = SystemClock.elapsedRealtime() + TIDY_START_LIMIT_MS;
+                tidyNow(app, roots(app), () -> shown || SystemClock.elapsedRealtime() >= end);
             });
             MAIN.postDelayed(() -> {
                 synchronized (TrashActions.class) { purgeScheduled = false; }

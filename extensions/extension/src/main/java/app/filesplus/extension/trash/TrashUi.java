@@ -95,8 +95,8 @@ public final class TrashUi {
             List<String> excluded = new ArrayList<>();
             for (ProtoNode entry : all.getMessages(2)) {
                 String path = pathOf(entry);
-                if (path != null) excluded.add(new File(path).getName());
-                else if (inside != null) return null;           // never restore something that was deselected
+                if (path == null) return null;                  // never touch something that was deselected
+                excluded.add(new File(path).getName());
             }
             if (inside != null) {
                 return new Target(true, () -> {
@@ -113,7 +113,7 @@ public final class TrashUi {
                 List<String> out = new ArrayList<>();
                 out.add(root.getPath());
                 for (TrashStore.Entry e : TrashStore.list(TrashActions.FS, root.getPath())) {
-                    if (!excluded.contains(e.dirName)) out.add(e.dirName);
+                    if (!excluded.contains(e.dirName) && !excluded.contains(e.opId)) out.add(e.dirName);
                 }
                 return out.size() > 1 ? out.toArray(new String[0]) : null;
             });
@@ -166,6 +166,7 @@ public final class TrashUi {
             if (!TrashHooks.installed() || root == null || folder == null) return;
             String path = TrashHooks.localPath(ProtoNode.decode(folder).getString(2));
             root.setTag(TAG, path);
+            if (path != null && (TrashHooks.isTrashRoot(path) || TrashHooks.opOf(path) != null)) TrashActions.shown();
         } catch (Throwable t) { TrashHooks.hookError(t); }
     }
 
