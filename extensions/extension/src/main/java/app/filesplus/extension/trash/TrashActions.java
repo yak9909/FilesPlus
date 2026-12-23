@@ -17,7 +17,10 @@ import app.filesplus.extension.ops.TrashRestore;
 import app.filesplus.extension.ops.TrashStore;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -169,14 +172,47 @@ public final class TrashActions {
         return count;
     }
 
+    /** The name a running restore holds with an empty file: time, source and target. */
+    private static File leftoverNote(Context app) { return new File(app.getFilesDir(), "filesplus-restoring"); }
+
+    /** Removes the empty file of a restore that was cut short. On the file thread. */
+    private static void clearLeftover(Context app) {
+        File note = leftoverNote(app);
+        if (!note.exists()) return;
+        try {
+            String[] parts = new String(Files.readAllBytes(note.toPath()), StandardCharsets.UTF_8).split("\0", -1);
+            if (parts.length == 3 && TrashRestore.clearLeftover(FS, parts[1], parts[2], Long.parseLong(parts[0]))) {
+                DiagLog.i(AREA, "Removed the empty file of an interrupted restore: " + parts[2]);
+            }
+        } catch (Throwable t) {
+            DiagLog.e(AREA, "Cannot clean up after an interrupted restore", t);
+        }
+        note.delete();
+    }
+
     private static TrashRestore.Outcome back(Context app, File root, List<String> sources, String folder)
             throws IOException {
+        clearLeftover(app);
         TrashRestore.ensureFolders(FS, root.getPath(), folder);
         TrashRestore.Outcome outcome = new TrashRestore.Outcome();
+        File note = leftoverNote(app);
         try {
-            TrashRestore.back(FS, sources, folder,
-                    (paths, to) -> TabMove.restoreFromTrash(app, paths, new File(to)), outcome);
+            TrashRestore.back(FS, sources, folder, new TrashRestore.Mover() {
+                @Override public void move(List<String> paths, String to) {
+                    TabMove.restoreFromTrash(app, paths, new File(to));
+                }
+                /** Not synced: it only has to outlive the process, which a long restore may lose half way. */
+                @Override public void reserving(String source, String target) {
+                    try (FileOutputStream out = new FileOutputStream(note)) {
+                        out.write((System.currentTimeMillis() + "\0" + source + "\0" + target)
+                                .getBytes(StandardCharsets.UTF_8));
+                    } catch (IOException e) {
+                        DiagLog.e(AREA, "Cannot note a reserved name", e);
+                    }
+                }
+            }, outcome);
         } finally {
+            note.delete();
             TabMove.syncMediaStore(app, outcome.from, outcome.to);
             if (outcome.error != null) DiagLog.e(AREA, "Something stayed in the trash", outcome.error);
         }
@@ -340,6 +376,7 @@ public final class TrashActions {
             boolean start = !tidiedAtStart;
             tidiedAtStart = true;
             TabMove.fileExecutor().execute(() -> {
+                clearLeftover(app);
                 purgeIfDue(app, false);
                 if (!start) return;
                 long end = SystemClock.elapsedRealtime() + TIDY_START_LIMIT_MS;

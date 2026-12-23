@@ -95,6 +95,8 @@ public final class TrashRestoreTest {
         final TrashStoreTest.MemFs fs;
         final Set<String> stuck = new HashSet<>();
         final List<String> folders = new ArrayList<>();
+        final List<String> reserved = new ArrayList<>();
+        @Override public void reserving(String source, String target) { reserved.add(source + " -> " + target); }
         Moves(TrashStoreTest.MemFs fs) { this.fs = fs; }
         @Override public void move(List<String> sources, String folder) throws IOException {
             folders.add(folder);
@@ -312,6 +314,24 @@ public final class TrashRestoreTest {
             TrashRestore.back(pulled, Arrays.asList(from + "/a.jpg", from + "/b.jpg"), to, new Moves(pulled), out);
         } catch (IOException expected) { stopped = true; }
         check("files: stops when the volume is pulled", stopped && out.gone.isEmpty());
+
+        fs = odd();
+        moves = new Moves(fs);
+        part(fs, moves, "a.jpg");
+        check("leftover: the name is noted before it is made", moves.reserved.equals(Arrays.asList(from + "/a.jpg -> " + to + "/a.jpg")));
+        long now = fs.lstat(to + "/a.jpg").mtime.toMillis();
+        fs.file(to + "/b.jpg", "");
+        check("leftover: an empty name of a cut-short restore goes", TrashRestore.clearLeftover(fs, from + "/b.jpg", to + "/b.jpg", now)
+                && !fs.has(to + "/b.jpg"));
+        fs.file(to + "/b.jpg", "mine");
+        check("leftover: a file with content stays", !TrashRestore.clearLeftover(fs, from + "/b.jpg", to + "/b.jpg", now)
+                && fs.has(to + "/b.jpg"));
+        fs.file(to + "/b.jpg", "");
+        check("leftover: an older empty file stays", !TrashRestore.clearLeftover(fs, from + "/b.jpg", to + "/b.jpg", now + 60_000)
+                && fs.has(to + "/b.jpg"));
+        check("leftover: a restored empty file stays", !TrashRestore.clearLeftover(fs, from + "/gone.jpg", to + "/b.jpg", now)
+                && fs.has(to + "/b.jpg"));
+        check("leftover: nothing there", !TrashRestore.clearLeftover(fs, from + "/b.jpg", to + "/none", now));
 
         fs = odd();
         for (int i = 0; i < 300; i++) fs.file(from + "/f" + i, "x");

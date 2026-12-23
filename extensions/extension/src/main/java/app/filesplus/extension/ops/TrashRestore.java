@@ -19,7 +19,11 @@ public final class TrashRestore {
     private TrashRestore() {}
 
     /** Moves siblings into {@code folder}, keeping both on a clash. What it could not move is still in its place. */
-    public interface Mover { void move(List<String> sources, String folder) throws IOException; }
+    public interface Mover {
+        void move(List<String> sources, String folder) throws IOException;
+        /** Right before an empty file takes the name {@code target} for {@code source}: see {@link #clearLeftover}. */
+        default void reserving(String source, String target) {}
+    }
 
     public static final class Outcome {
         /** The given sources that left the trash completely. */
@@ -88,7 +92,7 @@ public final class TrashRestore {
      * rename(2) never puts over anything but an empty folder. Without the journal: it is one step on one volume, and
      * until it happens the item is sound in the trash. {@code taken}: the names in {@code folder}, lower case.
      */
-    private static void rename(Fs fs, String source, String folder, Set<String> taken, Outcome outcome)
+    private static void rename(Fs fs, String source, String folder, Set<String> taken, Mover mover, Outcome outcome)
             throws IOException {
         Fs.Stat from = fs.lstat(source);
         if (from == null) throw new IOException("Not in the trash any more: " + source);
@@ -97,9 +101,11 @@ public final class TrashRestore {
             String name = VerifiedCopy.candidate(name(source), directory, n);
             if (!taken.add(name.toLowerCase(Locale.ROOT))) continue;
             String target = fs.child(folder, name);
-            if (fs.lstat(target) != null) continue;
             Fs.Stat reservation = null;
-            if (!directory) {
+            if (directory) {
+                if (fs.lstat(target) != null) continue;
+            } else {
+                mover.reserving(source, target);
                 try {
                     reservation = Recovery.createReservation(fs, target, false);
                 } catch (FileAlreadyExistsException e) {
@@ -120,6 +126,17 @@ public final class TrashRestore {
             return;
         }
         throw new IOException("No free name for " + source);
+    }
+
+    /**
+     * A restore was cut short after {@link Mover#reserving} at {@code at}: removes the empty file it left, when it is
+     * still empty, not older than that moment, and its source is still in the trash. True when it was removed.
+     */
+    public static boolean clearLeftover(Fs fs, String source, String target, long at) throws IOException {
+        if (fs.lstat(source) == null) return false;
+        if (!Recovery.matchesPlaceholder(fs, target, fs.lstat(target), null, at, true, false)) return false;
+        fs.unlink(target);
+        return true;
     }
 
     private static void back(Fs fs, List<String> sources, String folder, Mover mover, int depth, Outcome outcome)
@@ -145,7 +162,7 @@ public final class TrashRestore {
             for (String name : fs.list(folder)) taken.add(name.toLowerCase(Locale.ROOT));
             for (String source : renames) {
                 try {
-                    rename(fs, source, folder, taken, outcome);
+                    rename(fs, source, folder, taken, mover, outcome);
                 } catch (Fs.CrossDevice e) {
                     moves.add(source);
                 } catch (IOException e) {
