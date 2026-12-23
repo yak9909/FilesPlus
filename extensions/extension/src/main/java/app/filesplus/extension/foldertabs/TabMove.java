@@ -401,7 +401,7 @@ public final class TabMove {
      * Never uses ContentResolver.delete (on Android 11+ that would delete real files): stale rows are
      * dropped by scanning the old paths (a missing path removes its row) and the new paths are registered.
      */
-    private static void syncMediaStore(Context context, List<String> oldPaths, List<String> newPaths) {
+    public static void syncMediaStore(Context context, List<String> oldPaths, List<String> newPaths) {
         if (oldPaths.isEmpty() && newPaths.isEmpty()) return;
         List<String> all = new ArrayList<>(oldPaths);
         all.addAll(newPaths);

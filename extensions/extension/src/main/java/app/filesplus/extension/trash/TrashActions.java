@@ -172,8 +172,15 @@ public final class TrashActions {
     private static TrashRestore.Outcome back(Context app, File root, List<String> sources, String folder)
             throws IOException {
         TrashRestore.ensureFolders(FS, root.getPath(), folder);
-        return TrashRestore.back(FS, sources, folder,
-                (paths, to) -> TabMove.restoreFromTrash(app, paths, new File(to)));
+        TrashRestore.Outcome outcome = new TrashRestore.Outcome();
+        try {
+            TrashRestore.back(FS, sources, folder,
+                    (paths, to) -> TabMove.restoreFromTrash(app, paths, new File(to)), outcome);
+        } finally {
+            TabMove.syncMediaStore(app, outcome.from, outcome.to);
+            if (outcome.error != null) DiagLog.e(AREA, "Something stayed in the trash", outcome.error);
+        }
+        return outcome;
     }
 
     /**

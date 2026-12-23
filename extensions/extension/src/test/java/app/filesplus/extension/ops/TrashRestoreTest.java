@@ -50,6 +50,46 @@ public final class TrashRestoreTest {
         }
     }
 
+    /** {@code broken} cannot be renamed, {@code far} answers EXDEV, {@code race} runs after a name was reserved. */
+    private static final class OddFs extends TrashStoreTest.MemFs {
+        final Set<String> broken = new HashSet<>();
+        final Set<String> far = new HashSet<>();
+        Runnable race;
+        int lists;
+        @Override public void rename(String from, String to) throws IOException {
+            String name = from.substring(from.lastIndexOf('/') + 1);
+            if (broken.contains(name)) throw new IOException("broken " + name);
+            if (far.remove(name)) throw new Fs.CrossDevice(null);
+            super.rename(from, to);
+        }
+        @Override public List<String> list(String folder, int limit) {
+            lists++;
+            return super.list(folder, limit);
+        }
+        @Override public Writer createExclusive(String path) throws IOException {
+            Writer made = super.createExclusive(path);
+            if (race == null) return made;
+            Stat reserved = made.stat();
+            Runnable r = race;
+            race = null;
+            r.run();
+            return new Writer() {
+                @Override public Stat stat() { return reserved; }
+                @Override public void write(byte[] buffer, int count) {}
+                @Override public void sync() {}
+                @Override public void close() {}
+            };
+        }
+    }
+
+    private static OddFs odd() {
+        OddFs fs = new OddFs();
+        fs.nodes.putAll(trip().nodes);
+        fs.inode = 1000;
+        fs.dirs(VOL + "/DCIM/Trip");
+        return fs;
+    }
+
     /** Like the journaled move: one call per folder, "name (1)" on a clash, {@code stuck} stays. */
     private static final class Moves implements TrashRestore.Mover {
         final TrashStoreTest.MemFs fs;
@@ -75,7 +115,8 @@ public final class TrashRestoreTest {
         for (String r : relative) sources.add(r.isEmpty() ? entry.itemPath : entry.itemPath + "/" + r);
         String folder = TrashRestore.originalFolder(entry, sources.get(0));
         TrashRestore.ensureFolders(fs, VOL, folder);
-        TrashRestore.Outcome outcome = TrashRestore.back(fs, sources, folder, moves);
+        TrashRestore.Outcome outcome = new TrashRestore.Outcome();
+        TrashRestore.back(fs, sources, folder, moves, outcome);
         TrashRestore.prune(fs, entry, sources.get(0).substring(0, sources.get(0).lastIndexOf('/')));
         return outcome;
     }
@@ -83,6 +124,7 @@ public final class TrashRestoreTest {
     public static void main(String[] args) throws Exception {
         names();
         parts();
+        files();
         if (!failures.isEmpty()) {
             System.out.println("Trash restore: FAILED " + failures);
             System.exit(1);
@@ -161,18 +203,19 @@ public final class TrashRestoreTest {
                 && "newer c".equals(text(fs, VOL + "/DCIM/Trip/sub/c.jpg"))
                 && "old sub/c.jpg".equals(text(fs, VOL + "/DCIM/Trip/sub/c (1).jpg")));
         check("merge: counts", rest.gone.size() == 1 && rest.renamed == 2);
-        check("merge: one move per folder", moves.folders.equals(Arrays.asList(VOL + "/DCIM/Trip", VOL + "/DCIM/Trip/sub")));
+        check("merge: only the folder needs the journaled move", moves.folders.equals(Arrays.asList(VOL + "/DCIM/Trip")));
         check("merge: op folder gone", TrashStore.list(fs, VOL).isEmpty());
 
-        fs = trip();
+        OddFs halfFs = odd();
+        fs = halfFs;
         moves = new Moves(fs);
-        moves.stuck.add("d.jpg");
+        halfFs.broken.add("d.jpg");
         fs.dirs(VOL + "/DCIM/Trip/sub");
         TrashRestore.Outcome half = part(fs, moves, "");
         check("half: not counted as restored", half.gone.isEmpty());
         check("half: the stuck file and its manifest stay", fs.has(TRASH + "/op1/Trip/sub/d.jpg")
                 && fs.has(TRASH + "/op1/manifest.json") && fs.has(VOL + "/DCIM/Trip/sub/c.jpg"));
-        moves.stuck.clear();
+        halfFs.broken.clear();
         check("half: a second try finishes", part(fs, moves, "").gone.size() == 1 && TrashStore.list(fs, VOL).isEmpty());
 
         fs = trip();
@@ -212,8 +255,9 @@ public final class TrashRestoreTest {
                 && "x".equals(text(fs, VOL + "/DCIM/Trip/.trashed-9-x (1).jpg")));
 
         TrashStoreTest.MemFs pulled = trip();
-        TrashRestore.Outcome none = TrashRestore.back(pulled, Collections.singletonList(TRASH + "/op1/Trip"), VOL + "/DCIM",
-                (sources, folder) -> pulled.nodes.clear());
+        TrashRestore.Outcome none = new TrashRestore.Outcome();
+        TrashRestore.back(pulled, Collections.singletonList(TRASH + "/op1/Trip"), VOL + "/DCIM",
+                (sources, folder) -> pulled.nodes.clear(), none);
         check("pulled volume: a missing answer is not a restore", none.gone.isEmpty() && none.renamed == 0);
 
         fs = trip();
@@ -224,5 +268,55 @@ public final class TrashRestoreTest {
         check("bad path: look-alike", TrashRestore.partProblem(entry, VOL, entry.itemPath + "2/x") != null);
         check("good path", TrashRestore.partProblem(entry, VOL, entry.itemPath + "/sub/c.jpg") == null
                 && TrashRestore.originalFolder(entry, entry.itemPath + "/sub/c.jpg").equals(VOL + "/DCIM/Trip/sub"));
+    }
+
+    /** Files go back with one reserved rename each, without the journal. */
+    private static void files() throws Exception {
+        String to = VOL + "/DCIM/Trip";
+        String from = TRASH + "/op1/Trip";
+        OddFs fs = odd();
+        Moves moves = new Moves(fs);
+        fs.broken.add("a.jpg");
+        TrashRestore.Outcome out = part(fs, moves, "");
+        check("files: one that fails does not stop the others", fs.has(to + "/b.jpg") && fs.has(to + "/sub/c.jpg")
+                && fs.has(to + "/empty") && fs.has(from + "/a.jpg") && fs.has(TRASH + "/op1/manifest.json"));
+        check("files: the failure is told, nothing counts", out.error != null && out.gone.isEmpty() && out.renamed == 0);
+        check("files: no empty file is left behind", !fs.has(to + "/a.jpg"));
+        check("files: moved pairs for the media scan", out.from.equals(Arrays.asList(from + "/b.jpg"))
+                && out.to.equals(Arrays.asList(to + "/b.jpg")));
+
+        OddFs raced = odd();
+        raced.race = () -> raced.file(to + "/a.jpg", "someone else");
+        part(raced, new Moves(raced), "a.jpg");
+        check("files: a name written after it was reserved is kept", "someone else".equals(text(raced, to + "/a.jpg"))
+                && "old a.jpg".equals(text(raced, to + "/a (1).jpg")));
+
+        fs = odd();
+        fs.file(to + "/A.JPG", "upper");
+        out = part(fs, new Moves(fs), "a.jpg");
+        check("files: a name that differs only in case is taken", fs.has(to + "/a (1).jpg") && out.renamed == 1);
+
+        fs = odd();
+        moves = new Moves(fs);
+        fs.far.add("a.jpg");
+        out = part(fs, moves, "a.jpg", "b.jpg");
+        check("files: another mount goes to the journaled move", moves.folders.equals(Arrays.asList(to))
+                && "old a.jpg".equals(text(fs, to + "/a.jpg")) && fs.has(to + "/b.jpg") && out.gone.size() == 2
+                && out.renamed == 0 && out.error == null);
+
+        OddFs pulled = odd();
+        pulled.race = () -> pulled.nodes.clear();
+        out = new TrashRestore.Outcome();
+        boolean stopped = false;
+        try {
+            TrashRestore.back(pulled, Arrays.asList(from + "/a.jpg", from + "/b.jpg"), to, new Moves(pulled), out);
+        } catch (IOException expected) { stopped = true; }
+        check("files: stops when the volume is pulled", stopped && out.gone.isEmpty());
+
+        fs = odd();
+        for (int i = 0; i < 300; i++) fs.file(from + "/f" + i, "x");
+        fs.lists = 0;
+        out = part(fs, new Moves(fs), "");
+        check("files: the folders are not listed again for every file", out.gone.size() == 1 && fs.lists < 40);
     }
 }

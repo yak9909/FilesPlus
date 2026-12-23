@@ -36,7 +36,7 @@ public final class TrashStoreTest {
     }
 
     /** In-memory file system; entries are kept sorted so listings are stable. */
-    static final class MemFs implements Fs {
+    static class MemFs implements Fs {
         final Map<String, Node> nodes = new TreeMap<>();
         long inode;
         Runnable afterList;
@@ -118,7 +118,12 @@ public final class TrashStoreTest {
         }
         @Override public long freeSpace(String folder) { return Long.MAX_VALUE; }
         @Override public void rename(String from, String to) throws IOException {
-            if (!nodes.containsKey(from) || nodes.containsKey(to)) throw new IOException("rename " + from + " -> " + to);
+            Node source = nodes.get(from);
+            Node taken = nodes.get(to);
+            // Like rename(2): a file silently replaces a file.
+            if (source == null || (taken != null && (source.type == Type.DIRECTORY || taken.type == Type.DIRECTORY))) {
+                throw new IOException("rename " + from + " -> " + to);
+            }
             Map<String, Node> moved = new TreeMap<>();
             for (Map.Entry<String, Node> e : nodes.entrySet()) {
                 String path = e.getKey();
