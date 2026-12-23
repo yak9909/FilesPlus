@@ -1,3 +1,17 @@
+## [1.0.0-dev.51](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.50...v1.0.0-dev.51) (2026-12-23)
+
+### ✨ New Features
+
+* Name the FilesPlus trash after its contents and restore single items ([a17146b](https://github.com/yak9909/FilesPlus/commit/a17146bb89cf99be6ab5ec0f481a4b076cb24e5f))
+
+### 🐛 Bug Fixes
+
+* Clean up after a trash restore that was cut short ([5b32cb0](https://github.com/yak9909/FilesPlus/commit/5b32cb0e2d2d70a4bb04fcc7757eb1f048e43f03))
+* Do not keep the FilesPlus trash waiting for its folder names ([d83d450](https://github.com/yak9909/FilesPlus/commit/d83d450cc702f3f54d2b18c7948cfa1cc0261e82))
+* Keep trash names, counts and undo right when a restore is partial ([8a0ec26](https://github.com/yak9909/FilesPlus/commit/8a0ec2688a6f2dc40ecc328801040d40a8512986))
+* Restore many files from the FilesPlus trash without the journal ([e4db2fb](https://github.com/yak9909/FilesPlus/commit/e4db2fb62da8f45e56c458d14bfe37423767fd59))
+* Sync a trash restore before it counts as done ([4615d12](https://github.com/yak9909/FilesPlus/commit/4615d121fce070548ea505522e2dc5fa4849f446))
+
 ## [1.0.0-dev.50](https://github.com/yak9909/FilesPlus/compare/v1.0.0-dev.49...v1.0.0-dev.50) (2026-12-22)
 
 ### 🐛 Bug Fixes
